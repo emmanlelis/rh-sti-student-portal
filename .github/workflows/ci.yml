@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   verify:
-    name: Lint, typecheck, test, migrate, build
+    name: Lint, typecheck, unit tests, migrate, integration tests, build
     runs-on: ubuntu-latest
 
     services:
@@ -60,6 +60,16 @@ jobs:
         run: |
           npm run db:migrate
           npm run db:status
+
+      - name: Integration tests against PostgreSQL
+        env:
+          DATABASE_URL: postgres://rh_sti:ci_only_ephemeral_password@localhost:5432/rh_sti_id
+        run: |
+          # The suite derives its own target by appending `_test` and refuses to run against
+          # anything else, so the database has to exist here rather than be created by the tests.
+          psql "$DATABASE_URL" -tAc "SELECT 1 FROM pg_database WHERE datname = 'rh_sti_id_test'" \
+            | grep -q 1 || psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE rh_sti_id_test'
+          npm run test:integration
 
       - name: Build
         run: npm run build

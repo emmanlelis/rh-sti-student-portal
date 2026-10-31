@@ -29,12 +29,20 @@ else {
   }
 }
 
-/** Knex types this list loosely, so the label is read defensively. */
+/**
+ * Knex types this list loosely, and the two halves are not the same shape: completed
+ * rows come back as bare file names while pending rows are `{ file, directory }` objects,
+ * so a `name`-only read renders pending as "[object Object]" - which is useless exactly
+ * when a developer needs to know what has not run yet.
+ */
 function migrationLabel(entry: unknown): string {
   if (typeof entry === 'string') return entry;
-  if (entry && typeof entry === 'object' && 'name' in entry) {
-    const name = (entry as { name: unknown }).name;
-    if (typeof name === 'string') return name;
+  if (entry && typeof entry === 'object') {
+    const record = entry as Record<string, unknown>;
+    for (const key of ['name', 'file'] as const) {
+      const value = record[key];
+      if (typeof value === 'string') return value;
+    }
   }
   return String(entry);
 }

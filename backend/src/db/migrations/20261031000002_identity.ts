@@ -137,8 +137,11 @@ export async function up(knex: Knex): Promise<void> {
     CREATE INDEX refresh_tokens_user_idx ON refresh_tokens (user_id);
     CREATE INDEX refresh_tokens_family_idx ON refresh_tokens (family_id);
     -- Supports the "revoke every live session for this user" path on password change.
+    -- The predicate is revoked_at only: a partial index predicate must be IMMUTABLE, and
+    -- now() is STABLE, so "expires_at > now()" fails with 42P17 at CREATE INDEX time.
+    -- Expiry is filtered in the query, which still gets the smaller revoked_at-only index.
     CREATE INDEX refresh_tokens_live_idx ON refresh_tokens (user_id)
-      WHERE revoked_at IS NULL AND expires_at > now();
+      WHERE revoked_at IS NULL;
 
     COMMENT ON COLUMN refresh_tokens.token_hash IS 'SHA-256 of the opaque cookie value; the raw token is never stored.';
     COMMENT ON COLUMN refresh_tokens.family_id IS 'Rotation lineage. Presenting an already-revoked member revokes the whole family.';

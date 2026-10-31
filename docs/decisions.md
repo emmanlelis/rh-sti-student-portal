@@ -153,6 +153,47 @@ existence of the id; but these ids are UUIDs handed to the legitimate owner by t
 existence is already proven, and a wrong status code costs an hour of debugging every time
 a token maps to the wrong account.
 
+## 2026-11-01 - A live-PostgreSQL suite beside the unit suite, not instead of it
+
+Phases 0-2 were verified by tests that parse the migration SQL and by fakes for the database
+and storage. Installing PostgreSQL 16.15 made both kinds of claim testable, so
+`npm run test:integration` (52 tests, 4 files, `backend/test-integration/`) now runs the real
+server, while `npm test` keeps running with no database at all.
+
+Two things the paper tests structurally could not catch:
+
+- **42P17.** `refresh_tokens_live_idx` was written as `WHERE revoked_at IS NULL AND
+  expires_at > now()`. An index predicate must be IMMUTABLE and `now()` is STABLE, so the
+  migration failed at `CREATE INDEX` time on a real server and passed every text-based check
+  on the way in. The predicate is now `revoked_at IS NULL` alone, with expiry filtered in the
+  query; the index is still the smaller one. A regression test reads `pg_indexes.indexdef` and
+  fails if `now()` ever comes back.
+- **`db:status` printing `[object Object]`.** Knex returns completed migrations as strings and
+  pending ones as `{ file, directory }`, so only a live run with both states present showed it.
+
+The suite is fenced so it cannot hit real data: the target database name is derived from
+`DATABASE_URL` by appending `_test`, and `assertTestDatabase` runs twice - once before the
+worker starts, once inside it before the first `TRUNCATE`. Migrations are applied through the
+real `npm run db:migrate` rather than a second runner, so the operator command stays honest.
+
+## 2026-11-01 - `TRUNCATE ... RESTART IDENTITY` does not reset every sequence
+
+`id_applications.application_number` is built from `nextval()` inside a larger column default
+(`'APP-' || to_char(...) || lpad(nextval(...))`). Because the sequence is not `OWNED BY` that
+column, `RESTART IDENTITY` skips it and the second test run started at `APP-2026-000006`. The
+harness resets it explicitly. Worth remembering for Phase 3: any sequence reached through a
+composed default needs its own restart, and a test that asserts a first-numbering value is the
+only reliable way to notice.
+
+## 2026-11-01 - Blank `DATABASE_URL` means "no database", not "invalid"
+
+The unit suite proves the no-database responses (`/health/ready` 503 with
+`database: "not_configured"`) on a machine where `backend/.env` now contains a working URL, so
+`vitest.config.ts` injects `DATABASE_URL: ''` - process env beats the file loader - and
+`env.ts` normalises a blank or whitespace-only value to `undefined` before the format check
+runs. An operator switching the database off with an empty line is the same case, and it should
+not stop the API from booting.
+
 ## Deferred, deliberately not installed yet
 
 `sharp`, `file-type` (superseded by the byte sniffing above), `react-hook-form` +

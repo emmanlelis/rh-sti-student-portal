@@ -25,6 +25,7 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "verify": "npm run lint && npm run typecheck && npm run test",
     "db:migrate": "npm run db:migrate -w @rh-sti/backend",
     "db:rollback": "npm run db:rollback -w @rh-sti/backend",

@@ -4,5 +4,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["src", "tsup.config.ts", "test"]
+  "include": ["src", "tsup.config.ts", "test", "test-integration"]
 }

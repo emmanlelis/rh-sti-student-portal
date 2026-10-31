@@ -28,6 +28,14 @@ Verify in a new terminal:
 & "C:\Program Files\PostgreSQL\16\bin\psql.exe" --version
 ```
 
+The installer registers a Windows service named `postgresql-x64-16`, started and set to
+automatic. `Get-Service postgresql*` confirms it; that is the name used by the
+troubleshooting table below.
+
+> Verified on this machine on 2026-11-01: PostgreSQL 16.15, listening on
+> `0.0.0.0:5432`, both databases created, all three migrations applied, and
+> `npm run test:integration` passing 52 tests.
+
 ---
 
 ## 2. Create the project role and databases
@@ -83,8 +91,8 @@ Expected output of `db:status` after Phase 2:
 
 ```json
 { "database": "127.0.0.1:5432/rh_sti_id", "completedCount": 3,
-  "completed": ["20261031000001_baseline", "20261031000002_identity",
-                "20261031000003_applications"], "pending": [] }
+  "completed": ["20261031000001_baseline.ts", "20261031000002_identity.ts",
+                "20261031000003_applications.ts"], "pending": [] }
 ```
 
 Then start everything and check the readiness probe flips to `ok` for both features:
@@ -95,7 +103,8 @@ curl http://127.0.0.1:4000/api/v1/health/ready
 ```
 
 ```json
-{ "status": "ready", "database": "ok", "storage": "ok", "latencyMs": 4 }
+{ "status": "ready", "database": "ok", "storage": "ok", "latencyMs": 43,
+  "timestamp": "2026-10-31T21:43:36.686Z" }
 ```
 
 `storage` is reported separately from `database` because uploads fail without a
@@ -146,6 +155,33 @@ npm run storage:sweep -w @rh-sti/backend -- --apply # deletes what it reported
 
 ---
 
+## 7. The integration suite
+
+`npm test` needs no server. `npm run test:integration` does, and it is the only suite that
+proves the schema behaves as written - triggers fire, `CHECK` violations return 23514, a
+partial unique index really rejects a second current photo, and uploaded bytes land on disk
+and can be read back.
+
+```bash
+npm run test:integration      # ~18s, 52 tests
+```
+
+What it does, in order:
+
+1. Derives its own target from `DATABASE_URL` by appending `_test` to the database name, so
+   `rh_sti_id` becomes `rh_sti_id_test`. You never point it at the development database.
+2. Refuses to continue unless the resulting name ends in `_test` - the same guard runs again
+   inside the suite before the first `TRUNCATE`, so no configuration slip can reach `rh_sti_id`.
+3. Runs `npm run db:migrate` against that database, using the real operator command rather
+   than a second migration runner.
+4. Truncates the data tables before every test and wipes its storage directory. Uploads go
+   to a fresh directory under the OS temp path, never to `backend/storage/uploads`.
+
+Because step 2 only rewrites the name, `rh_sti_id_test` has to exist first (step 2 of this
+guide). If it does not, the failure says so and prints the `CREATE DATABASE` statement.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
@@ -154,16 +190,20 @@ npm run storage:sweep -w @rh-sti/backend -- --apply # deletes what it reported
 | `password authentication failed for user "rh_sti"` | The password in `DATABASE_URL` differs from step 2. `\password rh_sti` in psql as superuser resets it. |
 | `permission denied for schema public` | The `GRANT CREATE, USAGE ON SCHEMA public` line in step 2 was skipped. |
 | `database "rh_sti_id" does not exist` | Step 2 was run against a different cluster. Check the port in `C:\Program Files\PostgreSQL\16\data\postgresql.conf`. |
-| `/health/ready` still says `not_configured` | `backend/.env` is missing, or you launched `npm run dev` from a directory without it. The path is resolved from `backend/`, not your shell. |
+| `database "rh_sti_id_test" does not exist` (3D000) during `npm run test:integration` | The test database was not created in step 2. `\connect postgres` as superuser and run `CREATE DATABASE rh_sti_id_test OWNER rh_sti;` |
+| `/health/ready` still says `not_configured` | `backend/.env` is missing, or you launched `npm run dev` from a directory without it. The path is resolved from `backend/`, not your shell. A blank `DATABASE_URL=` line counts as absent - that is how you switch the database off. |
 | `migration ... already exists` | Someone added a file with an older timestamp. Rename it; `disableMigrationsListValidation` is on, so this is a warning path, not a blocker. |
 
 ---
 
 ## Notes
 
-- `rh_sti_id_test` is reserved for the Phase 7 integration tests so they never touch
-  development data.
+- `rh_sti_id_test` is reserved for `npm run test:integration` so it never touches
+  development data. The suite will not run against any database whose name does not end
+  in `_test`.
 - Nothing in this project reads your Windows profile or writes outside
-  `C:\Program Files\PostgreSQL\16\data` and the repository.
+  `C:\Program Files\PostgreSQL\16\data` and the repository. The integration suite's upload
+  bytes are the exception: they go to a temp directory outside the repository and are
+  deleted when it finishes.
 - If you would rather not install anything system-wide, say so and the scaffold can
   switch to a managed PostgreSQL URL - the config is a single environment variable.

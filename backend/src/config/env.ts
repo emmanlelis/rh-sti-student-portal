@@ -36,12 +36,20 @@ const EnvSchema = z.object({
    * Optional at this stage on purpose: the Phase 0 scaffold must boot before a
    * database exists. /health/ready reports the unconfigured state explicitly
    * rather than pretending the service is healthy.
+   *
+   * A blank value means the same thing as an absent one. `DATABASE_URL=` is how an operator
+   * switches the database off in a checked-out `.env`, and the regex would otherwise refuse to
+   * boot the whole API over an empty line - or leave the no-database tests dependent on
+   * whatever a developer happens to have in their file.
    */
-  DATABASE_URL: z
-    .string()
-    .trim()
-    .regex(DATABASE_URL_PATTERN, 'DATABASE_URL must start with postgres:// or postgresql://')
-    .optional(),
+  DATABASE_URL: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z
+      .string()
+      .trim()
+      .regex(DATABASE_URL_PATTERN, 'DATABASE_URL must start with postgres:// or postgresql://')
+      .optional(),
+  ),
 
   /** Comma-separated browser origins allowed to call the API. */
   CORS_ORIGIN: z.string().trim().default('http://localhost:5173'),
