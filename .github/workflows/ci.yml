@@ -1,0 +1,71 @@
+---
+name: CI
+on:
+  push:
+    # `master` is what this repository's branch is called today; `main` stays listed so
+    # a later rename does not silently disable the pipeline.
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Lint, typecheck, test, migrate, build
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: rh_sti
+          POSTGRES_PASSWORD: ci_only_ephemeral_password
+          POSTGRES_DB: rh_sti_id
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rh_sti -d rh_sti_id"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Format check
+        run: npm run format:check
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Apply migrations against PostgreSQL
+        env:
+          DATABASE_URL: postgres://rh_sti:ci_only_ephemeral_password@localhost:5432/rh_sti_id
+        run: |
+          npm run db:migrate
+          npm run db:status
+
+      - name: Build
+        run: npm run build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+          retention-days: 7

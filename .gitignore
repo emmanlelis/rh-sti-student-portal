@@ -1,0 +1,41 @@
+# Patterns are intentionally unanchored: this is a workspace monorepo, so the
+# directories to ignore exist under backend/, frontend/ and shared/ as well as at
+# the repository root.
+node_modules/
+dist/
+build/
+coverage/
+.vite/
+*.tsbuildinfo
+
+# Local env + secrets — never commit
+.env
+.env.*
+!.env.example
+
+# Student photos/signatures are personal data; the runtime upload directory must
+# never be committed. Anchored on purpose: backend/src/services/storage/ is source
+# code and must not be caught by this rule.
+/storage/
+/backend/storage/
+
+# Database dumps used during development
+database/dump/
+*.sql.gz
+
+# Tooling caches
+.eslintcache
+.cache/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+!.vscode/extensions.json
+.idea/
+
+# Logs
+*.log
+logs/
+npm-debug.log*

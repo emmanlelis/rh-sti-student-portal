@@ -1,0 +1,44 @@
+{
+  "name": "rh-sti-id-system",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RH-STI Student ID Processing System - online student ID application, admin verification, ID printing and RFID management",
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "workspaces": [
+    "shared",
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web -c blue,green \"npm run dev -w @rh-sti/backend\" \"npm run dev -w @rh-sti/frontend\"",
+    "dev:backend": "npm run dev -w @rh-sti/backend",
+    "dev:frontend": "npm run dev -w @rh-sti/frontend",
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "verify": "npm run lint && npm run typecheck && npm run test",
+    "db:migrate": "npm run db:migrate -w @rh-sti/backend",
+    "db:rollback": "npm run db:rollback -w @rh-sti/backend",
+    "db:status": "npm run db:status -w @rh-sti/backend"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "concurrently": "10.0.6",
+    "eslint": "10.14.0",
+    "eslint-config-prettier": "10.1.8",
+    "globals": "17.13.0",
+    "prettier": "3.9.10",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.72.1",
+    "vitest": "5.0.5"
+  }
+}

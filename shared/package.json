@@ -1,0 +1,19 @@
+{
+  "name": "@rh-sti/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Domain contracts shared by the RH-STI backend and frontend: status enums, transition rules, RFID UID normalisation, validation schemas",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

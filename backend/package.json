@@ -1,0 +1,45 @@
+{
+  "name": "@rh-sti/backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "RH-STI ID Processing System REST API",
+  "scripts": {
+    "dev": "tsx watch --clear-screen=false src/server.ts",
+    "start": "node dist/server.js",
+    "typecheck": "tsc --noEmit",
+    "build": "tsup",
+    "db:migrate": "tsx src/db/scripts/migrate.ts",
+    "db:rollback": "tsx src/db/scripts/rollback.ts",
+    "db:status": "tsx src/db/scripts/status.ts",
+    "db:create-admin": "tsx src/db/scripts/create-admin.ts",
+    "storage:sweep": "tsx src/scripts/sweep-storage.ts"
+  },
+  "dependencies": {
+    "@rh-sti/shared": "*",
+    "argon2": "^0.45.1",
+    "cors": "2.8.6",
+    "express": "5.3.0",
+    "express-rate-limit": "^8.7.2",
+    "helmet": "8.3.0",
+    "jose": "^6.2.14",
+    "knex": "3.3.0",
+    "multer": "^2.0.2",
+    "pg": "8.23.1",
+    "pino": "10.4.0",
+    "pino-http": "11.0.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/cors": "2.8.19",
+    "@types/express": "5.0.6",
+    "@types/multer": "^2.0.0",
+    "@types/node": "^22.19.0",
+    "@types/supertest": "^7.2.1",
+    "pino-pretty": "13.2.0",
+    "supertest": "^7.3.1",
+    "tsup": "^9.0.0",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}

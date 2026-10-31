@@ -1,0 +1,16 @@
+# Windows developers must not commit CRLF: Prettier is configured for LF and
+# mixed line endings break the format:check gate in CI.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.pdf binary
+*.ico binary
+
+*.sql text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.md text eol=lf

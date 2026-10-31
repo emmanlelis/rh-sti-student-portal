@@ -1,0 +1,9 @@
+node_modules/
+dist/
+build/
+coverage/
+.vite/
+storage/
+*.tsbuildinfo
+package-lock.json
+**/*.md
