@@ -88,6 +88,57 @@ probed by `/api/v1/health/ready`. `npm run storage:sweep -w @rh-sti/backend` rep
 no row describes (dry run; `--apply` deletes), which is the residue of a process killed
 between the file write and the row insert.
 
+## Review and status history (Phase 3)
+
+| Endpoint | Caller | Purpose |
+|---|---|---|
+| `GET /api/v1/review/queue` | admin | submitted and under-review applications, oldest first, paginated, optional status filter |
+| `POST /api/v1/applications/:id/decision` | admin | `approve`, `request_correction` or `reject`, with the three part verdicts and a remark |
+
+Only what the queue returns is decidable. A second decision on an application that has
+already left `submitted`/`under_review` is refused with 409, a rejection or send-back
+without an explanation is refused with 422, and the database refuses it again:
+`application_status_history_reason_when_negative` fails if `to_status` is `rejected` or
+`needs_correction` and the reason is blank. A send-back additionally has to mark at least one
+part `rejected` - "correct it" with no part named tells the student nothing - while a
+rejection is deliberately allowed to carry none, because an application can be refused for a
+reason that is not any of the three parts.
+
+Requirement 7 is the reason the history table exists. Every transition is appended in the
+same transaction as the status update it describes - proved by an integration test whose
+trigger makes the history insert fail and asserts the application row stayed put. Section 3
+has no `submitted -> approved` edge, so an approval is the path
+`submitted -> under_review -> approved`, one row per step, each stamped a millisecond apart
+so an "oldest first" read of one application never has to break a tie.
+
+`changed_by` is `ON DELETE SET NULL` and `changed_by_role` is not null: an administrator who
+leaves the institution must not take the record of their decisions with them, and the row
+still says what capacity the change was made in. The append-only trigger blocks an UPDATE or
+DELETE that anybody wrote; [decisions.md](decisions.md) states precisely what it does not
+block, because the guarantee is narrower than "immutable".
+
+The history's own foreign key is `ON DELETE RESTRICT`, which a follow-up migration had to put
+in place after the first one shipped a cascade. Requirement 17 asks for a durable audit trail,
+and a cascade means one `DELETE FROM id_applications` erases both the application and the
+record of who decided it. So a decided application cannot be hard-deleted at all, while a
+draft with no history row still can - nothing has been decided about it - and
+`student_documents` keeps its cascade, so the uploads themselves do go with the row. The
+removal of a student's data is a later-phase operation with the history table in front of it,
+not a side effect of a delete.
+
+A resubmission after a send-back starts a new round: the three part verdicts return to
+`pending`, and the remark and the reviewer attribution are cleared. Nothing is lost by that
+reset - the round that refused the application is kept in `application_status_history`, which
+is where a decision is recorded for good, whereas the columns on the row describe the round
+now being judged.
+
+The browser client keeps the access token in memory only. A 401 carrying `TOKEN_EXPIRED` or
+`UNAUTHORIZED` triggers exactly one refresh, and concurrent 401s share that single in-flight
+renewal - presenting a rotating refresh token twice reads as theft and revokes the whole
+family. `ProtectedRoute` and the role navigation decide which screen a session lands on,
+which is presentation, not protection: the API re-runs the ownership and role check on every
+request.
+
 ## RFID design
 
 A UID is attached to an **ID record**, not to a student or an application. That is

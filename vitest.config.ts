@@ -18,7 +18,12 @@ export default defineConfig({
       'shared/src/**/*.test.ts',
       'backend/test/**/*.test.ts',
       'backend/src/**/*.test.ts',
+      // The browser client's session plumbing - which token goes where, and what happens when
+      // one dies - is plain request/response logic, so it runs here on the Node fetch globals
+      // rather than needing a DOM. The screens themselves are not covered; there is no browser
+      // runner in this project yet.
+      'frontend/src/**/*.test.ts',
     ],
-    exclude: ['**/node_modules/**', '**/dist/**', 'frontend/**'],
+    exclude: ['**/node_modules/**', '**/dist/**'],
   },
 });

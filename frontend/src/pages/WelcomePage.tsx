@@ -1,14 +1,17 @@
 import { APPLICATION_PROGRESS_STEPS } from '@rh-sti/shared';
 import type { ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 
 import { SystemStatusCard } from '../features/system-status/SystemStatusCard';
+import { formatStatusLabel } from '../lib/status-presentation';
 
 /**
- * Landing page for the scaffold.
+ * Landing page for a signed-out visitor.
  *
  * The progress strip renders APPLICATION_PROGRESS_STEPS straight from
- * @rh-sti/shared, so it doubles as proof that the shared workflow contract resolves
- * in the browser. The statuses become real data in Phase 3.
+ * @rh-sti/shared, so it doubles as proof that the shared workflow contract resolves in the
+ * browser. Once there is a session the root path stops coming here at all and goes to the
+ * screen the signed-in role works from.
  */
 export function WelcomePage(): ReactNode {
   return (
@@ -24,6 +27,12 @@ export function WelcomePage(): ReactNode {
           Online ID applications, administrator verification, printing and RFID card management for
           RH-STI students.
         </p>
+        <Link
+          to="/login"
+          className="mt-4 inline-flex rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-700"
+        >
+          Sign in
+        </Link>
       </section>
 
       <SystemStatusCard />
@@ -55,41 +64,36 @@ export function WelcomePage(): ReactNode {
       </section>
 
       <section
-        aria-labelledby="next-heading"
+        aria-labelledby="state-heading"
         className="rounded-lg border border-hairline bg-surface p-5 shadow-xs"
       >
-        <h2 id="next-heading" className="text-base font-semibold text-ink">
-          Current state
+        <h2 id="state-heading" className="text-base font-semibold text-ink">
+          What this build does
         </h2>
         <ul className="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
           <li className="rounded-md bg-surface-muted p-3">
             <p className="font-semibold text-ink">Working</p>
             <p className="mt-1 text-ink-muted">
-              Monorepo, shared contracts, API probes, responsive shell.
+              Sign-in for students and administrators, the review queue with a verdict per part of
+              an application, and the status history behind every decision.
             </p>
           </li>
           <li className="rounded-md bg-surface-muted p-3">
             <p className="font-semibold text-ink">Needs setup</p>
             <p className="mt-1 text-ink-muted">
-              PostgreSQL 16 local install, then <code className="text-ink">npm run db:migrate</code>
-              .
+              PostgreSQL 16, then <code className="text-ink">npm run db:migrate</code> and{' '}
+              <code className="text-ink">npm run db:create-admin</code>.
             </p>
           </li>
           <li className="rounded-md bg-surface-muted p-3">
-            <p className="font-semibold text-ink">Phase 1 next</p>
+            <p className="font-semibold text-ink">Not built yet</p>
             <p className="mt-1 text-ink-muted">
-              Accounts, password hashing, roles, student verification.
+              The student application form and uploads, RFID assignment, printing and replacement
+              requests.
             </p>
           </li>
         </ul>
       </section>
     </div>
   );
-}
-
-function formatStatusLabel(status: string): string {
-  return status
-    .split('_')
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(' ');
 }

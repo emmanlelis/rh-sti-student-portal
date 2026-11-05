@@ -32,9 +32,17 @@ The installer registers a Windows service named `postgresql-x64-16`, started and
 automatic. `Get-Service postgresql*` confirms it; that is the name used by the
 troubleshooting table below.
 
-> Verified on this machine on 2026-11-01: PostgreSQL 16.15, listening on
-> `0.0.0.0:5432`, both databases created, all three migrations applied, and
-> `npm run test:integration` passing 52 tests.
+> Verified on this machine on 2026-11-05: PostgreSQL 16.15, listening on
+> `0.0.0.0:5432`, both databases created, all five migrations applied,
+> `npm run test:integration` passing 74 tests, `npm run db:create-admin` creating an
+> administrator, and `npm run storage:sweep` both refusing a young orphan and deleting an
+> aged one under `--apply`.
+>
+> Rollback was exercised on `rh_sti_id_test` only: `db:rollback` reverted all five
+> migrations, `application_status_history`, its append-only trigger and
+> `reject_append_only_write()` were all gone, and a fresh `db:migrate` rebuilt them with the
+> history's `application_id` rule back to `RESTRICT`. Never run it against `rh_sti_id` to
+> find out what a migration does - the command reverts every batch, not the newest one.
 
 ---
 
@@ -87,12 +95,14 @@ npm run db:migrate     # applies backend/src/db/migrations
 npm run db:status      # lists completed and pending migrations
 ```
 
-Expected output of `db:status` after Phase 2:
+Expected output of `db:status` after Phase 3:
 
 ```json
-{ "database": "127.0.0.1:5432/rh_sti_id", "completedCount": 3,
+{ "database": "127.0.0.1:5432/rh_sti_id", "completedCount": 5,
   "completed": ["20261031000001_baseline.ts", "20261031000002_identity.ts",
-                "20261031000003_applications.ts"], "pending": [] }
+                "20261031000003_applications.ts", "20261105000001_status_history.ts",
+                "20261105000002_history_deletion_restricted.ts"],
+  "pending": [] }
 ```
 
 Then start everything and check the readiness probe flips to `ok` for both features:
@@ -163,7 +173,7 @@ partial unique index really rejects a second current photo, and uploaded bytes l
 and can be read back.
 
 ```bash
-npm run test:integration      # ~18s, 52 tests
+npm run test:integration      # ~27s, 74 tests
 ```
 
 What it does, in order:

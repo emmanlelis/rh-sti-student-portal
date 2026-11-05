@@ -28,6 +28,7 @@ export const testKnex: Knex = knexFactory({
 
 /** Child first, so the list reads as a dependency order rather than a guess. */
 const DATA_TABLES = [
+  'application_status_history',
   'student_documents',
   'id_applications',
   'refresh_tokens',

@@ -6,6 +6,9 @@ import { createAuthRepository } from './modules/auth/repository.js';
 import { createAuthService } from './modules/auth/service.js';
 import { createDocumentsRepository } from './modules/documents/repository.js';
 import { createDocumentsService } from './modules/documents/service.js';
+import { createStatusHistoryRepository } from './modules/review/history.js';
+import { createReviewRepository } from './modules/review/repository.js';
+import { createReviewService } from './modules/review/service.js';
 import { createStudentsRepository } from './modules/students/repository.js';
 import { createStudentsService } from './modules/students/service.js';
 import { createStorageProvider } from './services/storage/index.js';
@@ -35,6 +38,7 @@ export function createDependencies(): ApiDependencies | null {
 
   const applicationsRepository = createApplicationsRepository(db);
   const documentsRepository = createDocumentsRepository(db);
+  const statusHistory = createStatusHistoryRepository(db);
 
   const documents = createDocumentsService({
     repository: documentsRepository,
@@ -46,6 +50,13 @@ export function createDependencies(): ApiDependencies | null {
     repository: applicationsRepository,
     documents,
     students: studentsRepository,
+    history: statusHistory,
+  });
+
+  const review = createReviewService({
+    queue: createReviewRepository(db),
+    applications: applicationsRepository,
+    applicationsService: applications,
   });
 
   return {
@@ -53,5 +64,6 @@ export function createDependencies(): ApiDependencies | null {
     students: createStudentsService(studentsRepository),
     applications,
     documents,
+    review,
   };
 }

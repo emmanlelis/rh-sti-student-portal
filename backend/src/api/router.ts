@@ -6,10 +6,12 @@ import { env } from '../config/env.js';
 import { createAuthRouter } from '../modules/auth/routes.js';
 import { createApplicationsRouter } from '../modules/applications/routes.js';
 import { createDocumentsRouter } from '../modules/documents/routes.js';
+import { createReviewRouter } from '../modules/review/routes.js';
 import { createStudentsRouter } from '../modules/students/routes.js';
 import type { AuthService } from '../modules/auth/service.js';
 import type { ApplicationsService } from '../modules/applications/service.js';
 import type { DocumentsService } from '../modules/documents/service.js';
+import type { ReviewService } from '../modules/review/service.js';
 import type { StudentsService } from '../modules/students/service.js';
 
 /**
@@ -28,6 +30,7 @@ export type ApiDependencies = {
   readonly students: StudentsService;
   readonly applications: ApplicationsService;
   readonly documents: DocumentsService;
+  readonly review: ReviewService;
 };
 
 export function createApiRouter(deps: ApiDependencies | null): Router {
@@ -42,6 +45,9 @@ export function createApiRouter(deps: ApiDependencies | null): Router {
     router.use('/students', notReadyHandler('Student records'));
     router.use('/applications', notReadyHandler('ID applications'));
     router.use('/documents', notReadyHandler('Uploaded photos and signatures'));
+    // The decision route is mounted under /applications, which already answers 503 above;
+    // /review is a separate prefix and needs its own.
+    router.use('/review', notReadyHandler('Application review'));
     return router;
   }
 
@@ -56,6 +62,7 @@ export function createApiRouter(deps: ApiDependencies | null): Router {
   const resolveStudentIdOfUser = deps.students.studentIdOfUser;
   router.use('/', createApplicationsRouter({ service: deps.applications, resolveStudentIdOfUser }));
   router.use('/', createDocumentsRouter({ service: deps.documents, resolveStudentIdOfUser }));
+  router.use('/', createReviewRouter({ service: deps.review }));
 
   return router;
 }

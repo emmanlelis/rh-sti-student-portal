@@ -8,7 +8,7 @@ login verification had nothing to verify against without it.
 |---|---|---|---|
 | 1 | `20261031000001_baseline`, `20261031000002_identity` | `users`, `students`, `student_accounts`, `refresh_tokens` | applied |
 | 2 | `20261031000003_applications` | `id_applications`, `student_documents` | applied |
-| 3 | - | `application_status_history` | planned |
+| 3 | `20261105000001_status_history`, `20261105000002_history_deletion_restricted` | `application_status_history` | applied |
 | 4 | - | `id_records`, `id_print_batches`, `id_print_batch_items` | planned |
 | 5 | - | `rfid_cards`, `rfid_assignments`, `rfid_history` | planned |
 | 6 | - | `replacement_requests`, `notifications`, `audit_logs` | planned |
@@ -319,7 +319,10 @@ CREATE UNIQUE INDEX uq_active_rfid_per_record
 -- Rule 6: a UID is never reused, recorded or not.
 CREATE UNIQUE INDEX uq_rfid_card_uid ON rfid_cards (uid_normalized);
 
--- Rules 4 and 10: history tables are append-only, enforced by trigger.
+-- Rules 4 and 10: history tables are append-only, enforced by trigger. The function
+-- skips referential actions (pg_trigger_depth() > 1) so an ON DELETE SET NULL from a
+-- parent can still run, and it cannot cover TRUNCATE - a row trigger never fires on
+-- truncate. The guarantee is "no authored statement edits a decision", not immutability.
 CREATE TRIGGER rfid_history_is_append_only
   BEFORE UPDATE OR DELETE ON rfid_history
   FOR EACH ROW EXECUTE FUNCTION reject_append_only_write();

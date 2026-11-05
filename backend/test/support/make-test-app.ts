@@ -6,9 +6,11 @@ import { createApplicationsService } from '../../src/modules/applications/servic
 import { hashPassword } from '../../src/modules/auth/password.js';
 import { createAuthService } from '../../src/modules/auth/service.js';
 import { createDocumentsService } from '../../src/modules/documents/service.js';
+import { createReviewService } from '../../src/modules/review/service.js';
 import { createStudentsService } from '../../src/modules/students/service.js';
 import { FakeApplicationsRepository } from './fake-applications-repository.js';
 import { FakeDocumentsRepository } from './fake-documents-repository.js';
+import { FakeReviewRepository } from './fake-review-repository.js';
 import { FakeStorageProvider } from './fake-storage.js';
 import { FakeAuthRepository, studentRow, userRow } from './fake-auth-repository.js';
 
@@ -49,6 +51,7 @@ export type TestApp = {
   readonly auth: FakeAuthRepository;
   readonly applications: FakeApplicationsRepository;
   readonly documents: FakeDocumentsRepository;
+  readonly reviewQueue: FakeReviewRepository;
   readonly storage: FakeStorageProvider;
 };
 
@@ -101,18 +104,24 @@ export function makeTestApp(passwordHash: string): TestApp {
     storage,
   });
 
+  const applicationsService = createApplicationsService({
+    repository: applications,
+    documents: documentsService,
+    students: studentsRepository,
+    history: applications.history,
+  });
+
+  const queue = new FakeReviewRepository(applications, studentsRepository);
+
   const app = createApp({
     auth: createAuthService({ repository: auth }),
     students: createStudentsService(studentsRepository),
-    applications: createApplicationsService({
-      repository: applications,
-      documents: documentsService,
-      students: studentsRepository,
-    }),
+    applications: applicationsService,
     documents: documentsService,
+    review: createReviewService({ queue, applications, applicationsService }),
   });
 
-  return { app, auth, applications, documents, storage };
+  return { app, auth, applications, documents, reviewQueue: queue, storage };
 }
 
 /** Exposed so a test suite can pay for the hash once in `beforeAll`. */

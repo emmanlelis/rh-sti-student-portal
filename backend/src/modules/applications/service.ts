@@ -6,11 +6,14 @@ import {
   type ApplicationStatus,
   type ApplicationType,
   type MissingItemCode,
+  type ReviewStatus,
+  type UserRole,
 } from '@rh-sti/shared';
 
 import { AppError, ERROR_CODES, NotFoundError, conflict, forbidden } from '../../http/errors.js';
 import type { Actor } from '../../http/request-context.js';
 import type { DocumentMetadata } from '../documents/service.js';
+import type { StatusHistoryRepository } from '../review/history.js';
 import type { StudentRow } from '../students/repository.js';
 import type { ApplicationsRepository, ApplicationRow } from './repository.js';
 import type {
@@ -53,6 +56,43 @@ export type ApplicationView = {
   readonly information: ApplicationInformation;
   readonly documents: ApplicationDocuments;
   readonly readiness: ApplicationReadiness;
+  readonly review: ReviewSummary;
+};
+
+/**
+ * What an administrator has said about this application (requirements sections 5 and 7).
+ *
+ * `reason` is the latest remark, surfaced separately from the timeline because it is the one
+ * thing a student who was sent back has to act on; the timeline gives it in context.
+ */
+export type ReviewSummary = {
+  readonly photo: ReviewStatus;
+  readonly signature: ReviewStatus;
+  readonly info: ReviewStatus;
+  readonly reason: string | null;
+};
+
+/**
+ * One recorded transition, as the API returns it.
+ *
+ * The administrator's user id is deliberately absent, here and on the review queue: a student
+ * is entitled to know that an administrator decided and what they said, and an operator id
+ * adds nothing to that while putting a second identifier on the wire. The id is not hidden
+ * from the system - it is `application_status_history.changed_by`, which is where requirement
+ * 17's audit record lives and which no read surface of this phase puts on the wire.
+ */
+export type ApplicationHistoryEntry = {
+  readonly id: string;
+  readonly fromStatus: ApplicationStatus;
+  readonly toStatus: ApplicationStatus;
+  readonly changedByRole: UserRole;
+  readonly reason: string | null;
+  readonly occurredAt: Date;
+};
+
+/** The detail response: the application, plus the timeline that produced its status. */
+export type ApplicationDetailView = ApplicationView & {
+  readonly history: readonly ApplicationHistoryEntry[];
 };
 
 /** The current photo and signature, keyed the way the form and the review screen both read them. */
@@ -87,7 +127,7 @@ export type ApplicationsService = {
     patch: UpdateApplicationBody,
   ): Promise<ApplicationView>;
   submit(actor: Actor, applicationId: string): Promise<ApplicationView>;
-  detail(actor: Actor, applicationId: string): Promise<ApplicationView>;
+  detail(actor: Actor, applicationId: string): Promise<ApplicationDetailView>;
   list(actor: Actor, query: ApplicationListQuery): Promise<ApplicationListResult>;
 };
 
@@ -113,12 +153,13 @@ export type ApplicationsServiceDependencies = {
   readonly repository: ApplicationsRepository;
   readonly documents: CurrentDocuments;
   readonly students: StudentLookup;
+  readonly history: StatusHistoryRepository;
 };
 
 export function createApplicationsService(
   deps: ApplicationsServiceDependencies,
 ): ApplicationsService {
-  const { repository, documents, students } = deps;
+  const { repository, documents, students, history } = deps;
 
   async function ownedRowOrThrow(actor: Actor, applicationId: string): Promise<ApplicationRow> {
     const row = await repository.findById(applicationId);
@@ -160,6 +201,12 @@ export function createApplicationsService(
       isEditable: isEditable(row.status),
       information,
       documents: { photo, signature },
+      review: {
+        photo: row.photoReviewStatus,
+        signature: row.signatureReviewStatus,
+        info: row.infoReviewStatus,
+        reason: row.decisionReason,
+      },
       readiness: computeApplicationReadiness({
         hasStudentNumber: information.studentNumber.length > 0,
         hasFullName: information.fullName.length > 0,
@@ -255,7 +302,10 @@ export function createApplicationsService(
         });
       }
 
-      const submitted = await repository.markSubmitted(row.id);
+      const submitted = await repository.markSubmitted(row.id, {
+        userId: actor.userId,
+        role: actor.role,
+      });
       if (!submitted) {
         // Someone else moved it between the check and the update. The guarded statement is
         // what makes that a clean 409 rather than a second submission timestamp.
@@ -265,7 +315,23 @@ export function createApplicationsService(
       return viewFor(submitted);
     },
 
-    detail: async (actor, applicationId) => viewFor(await ownedRowOrThrow(actor, applicationId)),
+    async detail(actor, applicationId) {
+      const row = await ownedRowOrThrow(actor, applicationId);
+      const entries = await history.listFor(row.id);
+
+      return {
+        ...(await viewFor(row)),
+        // The administrator's user id is dropped here; see ApplicationHistoryEntry.
+        history: entries.map((entry) => ({
+          id: entry.id,
+          fromStatus: entry.fromStatus,
+          toStatus: entry.toStatus,
+          changedByRole: entry.changedByRole,
+          reason: entry.reason,
+          occurredAt: entry.occurredAt,
+        })),
+      };
+    },
 
     async list(actor, query) {
       const studentId = actor.role === 'admin' ? query.studentId : requireStudent(actor);

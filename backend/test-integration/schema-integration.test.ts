@@ -85,15 +85,49 @@ async function insertDocument(
 }
 
 describe('the migrated schema is really there', () => {
-  it('records all three migrations as applied', async () => {
+  it('records every migration as applied', async () => {
     const rows = await testKnex('knex_migrations').select('name', 'batch').orderBy('id');
 
     expect(rows.map((row) => row.name)).toEqual([
       '20261031000001_baseline.ts',
       '20261031000002_identity.ts',
       '20261031000003_applications.ts',
+      '20261105000001_status_history.ts',
+      '20261105000002_history_deletion_restricted.ts',
     ]);
     expect(rows.every((row) => Number(row.batch) >= 1)).toBe(true);
+  });
+
+  it("holds each foreign key to the delete rule the schema's story says", async () => {
+    // Read from the catalogue, not from the files: the pair of history migrations tells one
+    // story as written (a cascade) and another as it stands (a restrict), and only the live
+    // rule is what a DELETE has to reckon with.
+    const rows = await testKnex.raw(`
+      select tc.table_name || '.' || kcu.column_name as column_name, rc.delete_rule
+      from information_schema.referential_constraints rc
+      join information_schema.table_constraints tc on tc.constraint_name = rc.constraint_name
+      join information_schema.key_column_usage kcu on kcu.constraint_name = rc.constraint_name
+      where tc.table_schema = 'public'
+      order by column_name
+    `);
+
+    const rules = Object.fromEntries(
+      rows.rows.map((row: { column_name: string; delete_rule: string }) => [
+        row.column_name,
+        row.delete_rule,
+      ]),
+    );
+
+    expect(rules).toMatchObject({
+      // The audit record outlives the row it describes.
+      'application_status_history.application_id': 'RESTRICT',
+      // Deciding that a student may not be erased along with their decisions.
+      'id_applications.student_id': 'RESTRICT',
+      // The student's own files go with the student; names go but rows stay.
+      'student_documents.application_id': 'CASCADE',
+      'application_status_history.changed_by': 'SET NULL',
+      'id_applications.reviewed_by': 'SET NULL',
+    });
   });
 
   it('has every table the ERD names', async () => {
@@ -105,6 +139,7 @@ describe('the migrated schema is really there', () => {
     `);
 
     expect(rows.rows.map((row: { table_name: string }) => row.table_name)).toEqual([
+      'application_status_history',
       'id_applications',
       'refresh_tokens',
       'student_accounts',

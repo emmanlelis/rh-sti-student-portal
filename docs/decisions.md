@@ -194,10 +194,143 @@ The unit suite proves the no-database responses (`/health/ready` 503 with
 runs. An operator switching the database off with an empty line is the same case, and it should
 not stop the API from booting.
 
+## 2026-11-05 - A one-click decision is recorded as the path it actually takes
+
+The review screen offers Approve, Send back and Reject, but section 3's state machine has no
+`submitted -> approved` edge: a decision passes through `under_review`. So the API walks the
+path and appends one history row per step, rather than writing a single
+`submitted -> approved` row that describes a transition the workflow never allows. The history
+is the audit trail, so it has to read like the machine it documents.
+
+The rows are stamped `now() + make_interval(secs => ?::double precision)`, one millisecond
+apart, so a timeline sorted by `occurred_at` puts the steps in the order they were taken
+without pretending the review took a millisecond per click. Two details only a live server
+tells you: `make_interval` has no microseconds parameter - its fractional unit is
+`secs double precision` - and a bound parameter arrives as `unknown`, which matches no
+signature, hence the explicit cast.
+
+## 2026-11-05 - Append-only history: what the trigger actually guarantees
+
+A `BEFORE UPDATE OR DELETE ... FOR EACH ROW` trigger refuses writes against
+`application_status_history`, so no statement anybody types can rewrite or drop a recorded
+decision. That is the whole claim, and the honest version of it is narrower than "immutable":
+
+- **Referential actions are exempt**, at `pg_trigger_depth() > 1`. `ON DELETE SET NULL` from
+  `users` runs an UPDATE on this table, and without the exemption the record of a decision
+  would make the person who made it impossible to delete. What survives the distinction is
+  the part that matters: no authored statement can edit or remove a decision, and removal is
+  only ever the side effect of deliberately deleting the application or the administrator it
+  was about.
+- **`TRUNCATE` is not covered at all**, because a truncate statement fires no row-level
+  triggers. The test harness truncates this table to reset the database, which is the proof:
+  the trigger defends against editing a decision, not against wiping the table. A maintenance
+  or restore operation is outside its reach, and treating it as protection there would be a
+  mistake in whoever relied on it.
+- **A CHECK constraint can be dropped** by a migration, as this very file's next entry shows.
+  Everything in the schema is a rule the application is expected not to break; the database
+  only enforces it against the paths it covers.
+
+The function reads its table name from `TG_TABLE_NAME` instead of hard-coding it, because the
+Phase 5 card history needs the same rule.
+
+## 2026-11-05 - History survives the application: the cascade became a RESTRICT
+
+The first cut of the history migration gave `application_id` an `ON DELETE CASCADE`, reasoning
+that a student's data-removal request should take a draft's history with it. Review caught
+what that costs: requirement 17 asks for an audit trail, and a cascade means a single
+`DELETE FROM id_applications` erases both the application and the record of who decided it -
+the trail disappears along with the thing it describes.
+
+The FK is now `ON DELETE RESTRICT`, applied by a new migration rather than by editing the
+applied one; the applied file stays as it ran locally, and the follow-up says on its face what
+it undoes and why. The consequences are the useful ones: a decided application cannot be
+hard-deleted, a draft with no history row still can (nothing has been decided about it, so
+there is nothing to lose), and `student_documents` keeps its cascade so a student's uploads do
+go with their row. Data removal, when a later phase implements it, becomes an operation that
+has to deal with the history explicitly instead of getting it for free.
+
+`changed_by` remains `ON DELETE SET NULL`. An administrator leaving the institution costs the
+trail a name, not a record - which is also why the trigger's depth exemption is still needed.
+
+## 2026-11-05 - A resubmission resets the verdicts; the history keeps the round
+
+`markSubmitted` now sets the three part verdicts back to `pending` and clears `decision_reason`
+and `reviewed_by`. Those columns describe the round being judged, and leaving a rejected
+photograph verdict on an application whose photograph has been replaced means the next
+administrator reviews a stale answer - or, worse, a student who fixes the fault arrives with
+the fault still on the record.
+
+Nothing is destroyed: the decision that sent it back stays in `application_status_history`,
+with its reason and its `changed_by`, which is where a decision is recorded for good. The
+clearing of `reviewed_by` follows the same logic - it belongs to the verdicts it accompanied.
+
+## 2026-11-05 - A send-back must name a part; a rejection need not
+
+`request_correction` without at least one `rejected` item is refused with 422, because the
+reset above makes that request self-erasing: the student is told to correct something, all
+three verdicts return to `pending`, and the record says nothing about what was wrong. A
+rejection is deliberately held to no such rule - an application can be refused for something
+that is not any of the three parts (ineligibility, a duplicate request), and forcing a rejected
+part would put a verdict on the record the administrator never gave. The asymmetry is the
+point: the correction's whole job is to say what to redo.
+
+The review screen mirrors the rule by disabling "Send back for corrections" until a part is
+marked rejected. The backend stays authoritative; a client that skips the check gets the 422.
+
+## 2026-11-05 - Attribution is in the audit table, not in the queue
+
+The queue query stopped selecting `reviewed_by`, and `ApplicationSummary` still exposes no
+administrator id. The fields existed in the row types with a comment claiming the UI could show
+who decided, which was false in both directions: a raw uuid is not a name, and the read surface
+deliberately does not carry one. Showing "decided by which administrator" needs a join to
+`users` and a decision about whether administrators are nameable to each other - Phase 6
+reporting work, not something to half-build now. The data is not hidden from the system;
+`application_status_history.changed_by` is requirement 17's record and is written on every
+decision.
+
+## 2026-11-05 - The reviewer's remark is cleared only after the API accepts it
+
+The review form used to blank the verdicts and the remark as it fired the request, so a 409 -
+decided by a colleague a second earlier - threw away a paragraph the administrator had typed
+and made them rewrite it from memory. Clearing now happens in the mutation's success callback.
+The same round also moved the 2,000-character limit into `@rh-sti/shared`, where the request
+schema and the textarea's `maxLength` read one constant, instead of the screen letting a
+reviewer write an essay that only fails after a round trip.
+
+## 2026-11-05 - The verdict lives on the application, not on the stored document
+
+`student_documents.review_status` is set to `pending` at upload and never written again. The
+three verdicts an administrator records live on `id_applications` (`photo_review_status` and
+its two siblings), because a decision is about the application as filed and a superseded
+version of a photograph keeps the verdict that was made about it.
+
+The review screens therefore read the application's columns and show only version and
+dimensions beside the image. Rendering the document's own status as well produced a page where
+one photograph was simultaneously "Pending" and "Rejected" - true of two different rows, and
+unreadable to a student.
+
+## 2026-11-05 - The browser keeps the access token in memory and renews it once at a time
+
+Nothing writes a token to `localStorage`: an injected script can read that storage freely and
+cannot read a module variable. The cost is that a reload loses the bearer token, which the
+`httpOnly` refresh cookie pays for through `/auth/refresh` at boot.
+
+Renewal is single-flight - concurrent 401s share one in-progress refresh, and a page that
+mounts twice (React StrictMode in development) makes one bootstrap call, not two. The backend
+rotates the refresh token on use and revokes the whole family when it sees a value presented
+twice, so a naive retry loop is indistinguishable from theft: it would sign the student out of
+a session that was working.
+
+`ProtectedRoute` and the role navigation pick the screen a session lands on. That is
+presentation - the API re-runs `requireRole` and the ownership check on every request, and a
+student who types `/admin/review` is bounced, while a direct `POST` to a decision endpoint is
+answered with 403.
+
 ## Deferred, deliberately not installed yet
 
 `sharp`, `file-type` (superseded by the byte sniffing above), `react-hook-form` +
-`@hookform/resolvers`, `recharts`, `signature_pad` (Phase 3 and 7), `playwright` (Phase 7).
+`@hookform/resolvers`, `recharts`, `signature_pad` (the student application form and upload
+UI, and Phase 7), `playwright` (Phase 7).
 `argon2`, `jose` and `multer` were installed in Phases 1 and 2. `sharp` and `argon2` are
 native builds, so they are installed only when a phase actually needs them, keeping the
 scaffold reproducible.
