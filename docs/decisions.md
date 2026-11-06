@@ -326,11 +326,150 @@ presentation - the API re-runs `requireRole` and the ownership check on every re
 student who types `/admin/review` is bounced, while a direct `POST` to a decision endpoint is
 answered with 403.
 
+## 2026-11-06 - The form's field limits live in `shared`, not in the schema that enforces them
+
+`course: optionalText(60)` was honest while only the API judged it. A browser form with the same
+number typed out a second time is a form that can promise something the server will refuse, and
+the first draft of the application screen did exactly that in two places. `APPLICATION_TEXT_LIMITS`
+in `shared/src/application-fields.ts` is now the only place the three lengths are written:
+`backend/src/modules/applications/schemas.ts` builds `optionalText` from it, the counter under
+each input reads it, and `textLimitMessage` generates the sentence so the copy cannot drift from
+the rule.
+
+**Consequence:** `backend/test/application-schema-contract.test.ts` fails the build if a schema
+stops using the shared constants - the drift it guards is a silent one, because the only symptom
+of a limit that moved is a student told nothing.
+
+## 2026-11-06 - The browser's email check is deliberately weaker than the server's
+
+Client validation has one safe direction: it may wave through something the API then refuses,
+and it must never block something the API would accept. The second mistake is the fatal one - a
+student with a valid address and a red message under it has no way to submit at all, and no way
+to know the form is what stopped them. So `isSchoolEmailShape` is a shape test rather than a
+reimplementation of `z.email()`.
+
+`shared/test/application-fields.test.ts` pins both halves of that over a corpus, against the real
+schema: every address `emailSchema` accepts must also pass the shape test, and the typos students
+actually make (`a@b`, `a b@c.com`, `@b.com`) must fail locally. Running the corpus is what found
+the bug in the first version of the rule - it required every domain label to end on an
+alphanumeric, and `z.email()` accepts `xn--bcher-kva.de`, because punycode labels end on a
+hyphen. The fixed shape accepts it, and the case is now one of the pinned ones rather than a
+lucky gap in the list.
+
+What the client still waves through after that is `a..b@co.com` and `a%b@c.de`: both reach the
+API, which refuses and names the field, and the form prints the server's sentence under the box.
+
+`isContactNumberFormat` takes the opposite route and reuses `PHONE_PATTERN` itself: one rule
+object, shared by `phoneSchema` and the browser, so parity there is exact and a test proves it.
+
+## 2026-11-06 - Multipart uploads use XMLHttpRequest so progress can be real
+
+`fetch` reports no upload progress in any browser. A five-megabyte photograph on a phone
+connection is the request a student is most likely to think has hung, and a fake indeterminate
+spinner that sits still for twenty seconds is worse than a bar that moves.
+`apiPostForm` in `frontend/src/lib/api.ts` therefore uses `XMLHttpRequest` for this one path, and
+nothing else about the request changes: the same in-memory bearer token, the same credentialed
+cookie policy, the same single-flight refresh and replay, the same typed `ApiRequestError`. The
+`Content-Type` boundary is the one header it must not set by hand, because `FormData` owns it.
+
+**Revisit when:** a browser ships upload progress for `fetch`. Until then this is one function,
+not a pattern.
+
+## 2026-11-06 - Opening the page does not create a draft; the Start button does
+
+The approved requirement is explicit, and the reason is worth stating: a `GET` that quietly
+POSTs a draft means every student who checks their status produces an empty `id_applications`
+row with a real `application_number` burnt from the sequence. Those rows then sit in the
+administrator's counts forever. So `StudentApplicationPage` reads the applications, and only the
+"Start my application" control calls `POST /applications`.
+
+The button is safe to press twice because that endpoint is already get-or-continue: a reload, a
+second tab, or a returning student after a send-back all receive the same draft with the same
+number. A test asserts the number on the second call, so an endpoint that grew a second draft
+would be caught rather than noticed a term later.
+
+## 2026-11-06 - A blank field a student has not reached is not marked as an error
+
+Found by loading the real page. A fresh draft rendered five red-bordered inputs, each saying
+"X is required", before anybody had typed anything - technically true, and useless, because the
+page looked broken on arrival. `ApplicationSubmission` now keeps a `touched` set and shows a
+field's problem only once that box has been edited, once Review has been attempted, or once the
+API has named that field in a refusal.
+
+The gate did not loosen: `submitGate` and the outstanding-items list still see every error, so
+the change hides a red border, not a reason. Anything that would have been blocked before is
+blocked now.
+
+## 2026-11-06 - Starting an application posts an empty object, not nothing
+
+Also found by clicking. `POST /applications` validates a JSON object whose every key is
+optional, and a request that carries no body at all reaches that schema as `undefined`, so the
+Start button answered 422 - `expected object, received undefined` - on a machine with a
+perfectly good database. The client sends `{}`, and
+`backend/test-integration/application-form-integration.test.ts` keeps a test that sends nothing
+and expects the 422, so the two readings of "no information yet" stay documented at the seam
+that has to choose between them.
+
+## 2026-11-06 - A mutation's response refreshes the detail query instead of replacing it
+
+`POST /applications`, `PATCH`, the upload and `submit` all answer with the application as the
+server now holds it - but without `history`, because those are not the detail endpoint. Writing
+that object into the detail cache would have made a submission invisible on the page that lists
+the statuses it moved through. The four mutations in `use-application-form.ts` therefore show
+the response for the fields it carries and *invalidate* the detail query, so the timeline refetch
+and the new status-history row appears. The review queue is invalidated on submit (the row moved
+into somebody else's worklist) and on an information edit (the row's course text changed), and
+not otherwise.
+
+## 2026-11-06 - Submission is a review step plus a tick, and the duplicate answer is in the API
+
+Two controls, because the mistake they prevent is different. "Review application" moves to a
+summary of what the school will see - including the stored document versions, which is the only
+way a student notices they attached the wrong photograph - and the Submit button inside it stays
+blocked until a confirmation is ticked. That stops an application going in on a mis-click.
+Stopping an accidental *double* submission is the API's job: the submit transition takes a row
+lock and refuses an application that has already left `draft`, so a second request that arrives
+anyway gets a 409 instead of a second `submitted_at`. The client holds the button shut while the
+request is in flight as a courtesy, not as the guard.
+
+## 2026-11-06 - `signature_pad` was not installed, and the signature is a file
+
+The Phase 2 copy for a missing signature said "Upload or draw your signature", which promised a
+drawing control nobody built. The approved decision was to fix the copy rather than the feature:
+`UPLOAD your signature.` There is no canvas, no `signature_pad`, and no new dependency. A student
+photographs or scans what they already signed, which is also what requirement 5's "validate file
+type" expects - a drawn blob has no file to validate.
+
+**Consequence:** the same `DocumentUpload` component serves both documents, and a signature is a
+JPG or PNG like any other upload, with the same magic-byte checks on both sides.
+
+## 2026-11-06 - zod is in the browser bundle, and Phase 4 did not put it there
+
+`shared` is consumed as TypeScript source, and `shared/src/index.ts` re-exports
+`identifiers.ts`, which imports zod. Any frontend file that value-imports the barrel - which
+several did at Phase 3, e.g. `REVIEW_QUEUE_STATUSES` - pulls the whole validator into the client.
+The production build confirms it today (`ZodError` and `invalid_union` appear in
+`dist/assets/index-*.js`; the bundle is 419 kB, 127 kB gzipped).
+
+Phase 4 leaves this alone rather than half-fixing it, because the fix is a packaging decision,
+not a line of form code: either `shared` gets a zod-free subpath for the browser, or it gets a
+build step with per-module chunks. Worth doing before a low-end phone makes the difference, and
+worth doing deliberately - the browser does not need to be able to construct a `zod` schema, and
+a subpath split is the honest way to say so.
+
 ## Deferred, deliberately not installed yet
 
 `sharp`, `file-type` (superseded by the byte sniffing above), `react-hook-form` +
-`@hookform/resolvers`, `recharts`, `signature_pad` (the student application form and upload
-UI, and Phase 7), `playwright` (Phase 7).
+`@hookform/resolvers`, `recharts`, `signature_pad`, `playwright` (Phase 7).
+
+The application form did not need the first two of those. `react-hook-form` was declined in
+Phase 4 because the five fields are one object of state and the rules are four pure functions
+that a test can call directly - a form library would have moved those rules behind hooks that
+need a renderer, which is exactly why they could not be unit-tested in the existing node-env
+suite. `signature_pad` was declined as a feature, not just a dependency: the signature is a file
+(see the entry above), so there is nothing to draw. `playwright` stays deferred to Phase 7, and
+`npm test` still has no component-rendering environment - the client's request and token
+plumbing is tested, the screens are not.
 `argon2`, `jose` and `multer` were installed in Phases 1 and 2. `sharp` and `argon2` are
 native builds, so they are installed only when a phase actually needs them, keeping the
 scaffold reproducible.

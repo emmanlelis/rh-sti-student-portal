@@ -95,7 +95,8 @@ export function AppShell({ children }: { children: ReactNode }): ReactNode {
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-1 px-4 py-4 text-xs text-ink-muted sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <p>RH-STI Student ID Processing System &mdash; Software Engineering project.</p>
           <p>
-            Phase 3: sign-in, the administrator&rsquo;s review queue and application status history.
+            Phase 4: sign-in, the student&rsquo;s application form and uploads, and the
+            administrator&rsquo;s review queue.
           </p>
         </div>
       </footer>

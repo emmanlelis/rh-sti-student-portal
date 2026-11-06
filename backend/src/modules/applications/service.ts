@@ -134,7 +134,7 @@ export type ApplicationsService = {
 const MISSING_ITEM_MESSAGES: Record<MissingItemCode, string> = {
   student_information: 'Complete the course, year level, address, contact number and email.',
   photograph: 'Upload your ID photograph.',
-  signature: 'Upload or draw your signature.',
+  signature: 'Upload your signature.',
 };
 
 const MISSING_ITEM_FIELDS: Record<MissingItemCode, string> = {

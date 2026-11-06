@@ -1,4 +1,4 @@
-import { emailSchema, phoneSchema } from '@rh-sti/shared';
+import { APPLICATION_TEXT_LIMITS, emailSchema, phoneSchema } from '@rh-sti/shared';
 import { z } from 'zod';
 
 /**
@@ -7,14 +7,17 @@ import { z } from 'zod';
  * The fields a student may type are the ones the roster does not already hold. Name and
  * student number are never accepted from a form: they are copied from the verified student
  * row, so an application cannot claim to be somebody else (requirement 17).
+ *
+ * The lengths come from `APPLICATION_TEXT_LIMITS` rather than being typed out here, because
+ * the form that warns a student before they submit reads the same constants.
  */
 
 const optionalText = (max: number) => z.string().trim().min(1).max(max).optional();
 
 export const createApplicationSchema = z.object({
-  course: optionalText(60),
-  yearLevel: optionalText(20),
-  address: optionalText(300),
+  course: optionalText(APPLICATION_TEXT_LIMITS.course),
+  yearLevel: optionalText(APPLICATION_TEXT_LIMITS.yearLevel),
+  address: optionalText(APPLICATION_TEXT_LIMITS.address),
   contactNumber: phoneSchema.optional(),
   schoolEmail: emailSchema.optional(),
 });

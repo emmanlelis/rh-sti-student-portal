@@ -31,7 +31,11 @@ export const RFID_UID_MAX_LENGTH = MAX_UID_HEX_LENGTH;
 
 export const emailSchema = z.email().toLowerCase();
 
-export const phoneSchema = z
-  .string()
-  .trim()
-  .regex(/^[+\d][\d\s\-()]{6,19}$/, 'Enter a valid contact number.');
+/**
+ * The one rule a contact number has to satisfy, named so the application form can check the
+ * same thing in the browser without restating it (see `application-fields.ts`).
+ */
+export const PHONE_PATTERN = /^[+\d][\d\s\-()]{6,19}$/;
+export const PHONE_MESSAGE = 'Enter a valid contact number.';
+
+export const phoneSchema = z.string().trim().regex(PHONE_PATTERN, PHONE_MESSAGE);

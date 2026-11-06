@@ -4,12 +4,19 @@ import { fileURLToPath } from 'node:url';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
   APPLICATION_STATUSES,
+  APPLICATION_TEXT_LIMITS,
   APPLICATION_TYPES,
   DOCUMENT_TYPES,
   MAX_DOCUMENT_BYTES,
   REVIEW_STATUSES,
+  type ApplicationTextField,
 } from '@rh-sti/shared';
 import { describe, expect, it } from 'vitest';
+
+import {
+  createApplicationSchema,
+  updateApplicationSchema,
+} from '../src/modules/applications/schemas.js';
 
 /**
  * The Phase 2 migration restates the shared vocabularies and the upload ceiling as CHECK
@@ -144,5 +151,58 @@ describe('applications schema matches the shared contract', () => {
     expect(migrationSql).toMatch(
       /application_id\s+uuid NOT NULL REFERENCES id_applications \(id\) ON DELETE CASCADE/,
     );
+  });
+});
+
+/**
+ * The information-field limits are the second half of the same idea, and they are checked
+ * against behaviour rather than text wherever behaviour can reach: a schema that accepts
+ * exactly `APPLICATION_TEXT_LIMITS[field]` characters and refuses one more is the schema the
+ * form can trust. The textual guard exists for the case a passing test cannot show - a number
+ * typed back in beside the constant, so the constant keeps changing without the schema doing
+ * anything about it.
+ */
+
+function textOfLength(field: ApplicationTextField): string {
+  return 'x'.repeat(APPLICATION_TEXT_LIMITS[field]);
+}
+
+describe('information limits come from the shared constants', () => {
+  it('accepts a text field at exactly its shared limit', () => {
+    for (const field of ['course', 'yearLevel', 'address'] as const) {
+      const result = createApplicationSchema.safeParse({ [field]: textOfLength(field) });
+      expect(result.success, `${field} at ${APPLICATION_TEXT_LIMITS[field]}`).toBe(true);
+    }
+  });
+
+  it('refuses a text field one character over its shared limit', () => {
+    for (const field of ['course', 'yearLevel', 'address'] as const) {
+      const result = createApplicationSchema.safeParse({ [field]: `${textOfLength(field)}y` });
+      expect(result.success, field).toBe(false);
+      if (result.success) continue;
+      expect(
+        result.error.issues.some((issue) => issue.path[0] === field && issue.code === 'too_big'),
+        field,
+      ).toBe(true);
+    }
+  });
+
+  it('applies the same limits to a patch as to a new draft', () => {
+    const overLimit = { address: `${textOfLength('address')}y` };
+    expect(createApplicationSchema.safeParse(overLimit).success).toBe(false);
+    expect(updateApplicationSchema.safeParse(overLimit).success).toBe(false);
+  });
+
+  it('restates no length of its own in the request schema', () => {
+    const schemaSource = readFileSync(
+      fileURLToPath(new URL('../src/modules/applications/schemas.ts', import.meta.url)),
+      'utf8',
+    );
+    const calls = [...schemaSource.matchAll(/optionalText\(([^)]*)\)/gu)].map((match) => match[1]);
+
+    expect(calls.length).toBeGreaterThan(0);
+    for (const argument of calls) {
+      expect(argument, argument).toMatch(/^APPLICATION_TEXT_LIMITS\.(course|yearLevel|address)$/u);
+    }
   });
 });

@@ -4,7 +4,10 @@ import {
   ApiRequestError,
   apiGet,
   apiGetBlob,
+  apiPatch,
   apiPost,
+  apiPostForm,
+  isOfflineError,
   setAccessToken,
   setTokenRejectedHandler,
 } from './api';
@@ -39,8 +42,80 @@ function bodyOf(call: unknown[] | undefined): unknown {
 
 const fetchMock = vi.fn();
 
+/**
+ * The upload path is XMLHttpRequest, because `fetch` reports no upload progress - and Node
+ * has no XHR at all. This fake is the smallest thing that keeps the promise honest: it records
+ * the headers and the `FormData` the code actually handed it, replays a scripted list of
+ * outcomes, and fires real progress events so the fractions a student sees are observed
+ * rather than assumed.
+ */
+type UploadOutcome = {
+  readonly status: number;
+  readonly body?: unknown;
+  readonly bodyText?: string;
+  /** Bytes sent, as fractions of the whole, in order. */
+  readonly progress?: readonly number[];
+  readonly networkError?: boolean;
+};
+
+class FakeRequest extends EventTarget {
+  readonly upload = new EventTarget();
+  readonly requestHeaders = new Map<string, string>();
+  method = '';
+  url = '';
+  withCredentials = false;
+  status = 0;
+  responseText = '';
+  form: FormData | undefined;
+
+  open(method: string, url: string): void {
+    this.method = method;
+    this.url = url;
+  }
+
+  setRequestHeader(name: string, value: string): void {
+    this.requestHeaders.set(name, value);
+  }
+
+  send(form: FormData): void {
+    uploads.push(this);
+    this.form = form;
+
+    const outcome = outcomes.shift() ?? { status: 500, bodyText: '' };
+    queueMicrotask(() => {
+      // The scripted fractions come back as `loaded / total`, so only exact quarters of this
+      // 1024-byte total survive the rounding.
+      for (const fraction of outcome.progress ?? []) {
+        this.upload.dispatchEvent(
+          Object.assign(new Event('progress'), {
+            lengthComputable: true,
+            loaded: Math.round(fraction * 1024),
+            total: 1024,
+          }),
+        );
+      }
+
+      if (outcome.networkError) {
+        this.dispatchEvent(new Event('error'));
+        return;
+      }
+
+      this.status = outcome.status;
+      this.responseText =
+        outcome.bodyText ?? (outcome.body === undefined ? '' : JSON.stringify(outcome.body));
+      this.dispatchEvent(new Event('load'));
+    });
+  }
+}
+
+let uploads: FakeRequest[] = [];
+let outcomes: UploadOutcome[] = [];
+
 beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
+  vi.stubGlobal('XMLHttpRequest', FakeRequest);
+  uploads = [];
+  outcomes = [];
   setAccessToken(null);
   setTokenRejectedHandler(() => Promise.resolve(false));
   fetchMock.mockReset();
@@ -250,5 +325,213 @@ describe('authorised bytes', () => {
       status: 403,
       code: 'FORBIDDEN',
     });
+  });
+});
+
+describe('a partial change', () => {
+  it('is sent as PATCH with only the fields the form holds', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ application: { id: 'a-1' } }));
+    setAccessToken('token-3');
+
+    await apiPatch('/api/v1/applications/a-1', { schoolEmail: 'student@rh-sti.edu.ph' });
+
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(init.method).toBe('PATCH');
+    // The refresh cookie has to ride along, or an expired access token ends the session
+    // instead of being renewed under the patch.
+    expect(init.credentials).toBe('include');
+    expect(headerOf(fetchMock.mock.calls[0], 'Content-Type')).toBe('application/json');
+    expect(headerOf(fetchMock.mock.calls[0], 'Authorization')).toBe('Bearer token-3');
+    expect(bodyOf(fetchMock.mock.calls[0])).toBe('{"schoolEmail":"student@rh-sti.edu.ph"}');
+  });
+
+  it('is renewed and replayed once, like any other authorised request', async () => {
+    fetchMock
+      .mockResolvedValueOnce(unauthorized('TOKEN_EXPIRED'))
+      .mockResolvedValueOnce(jsonResponse({ application: { id: 'a-1', course: 'BSIT' } }));
+
+    const renew = vi.fn(async () => {
+      setAccessToken('token-fresh');
+      return true;
+    });
+    setTokenRejectedHandler(renew);
+    setAccessToken('token-stale');
+
+    await expect(apiPatch('/api/v1/applications/a-1', { course: 'BSIT' })).resolves.toMatchObject({
+      application: { course: 'BSIT' },
+    });
+
+    // The edited value, not an empty patch: a replay that lost the body would silently
+    // discard what the student typed.
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(headerOf(fetchMock.mock.calls[1], 'Authorization')).toBe('Bearer token-fresh');
+    expect(bodyOf(fetchMock.mock.calls[1])).toBe('{"course":"BSIT"}');
+  });
+
+  it('reports the server refusal in the same shape as any other request', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ error: { code: 'APPLICATION_NOT_EDITABLE', message: 'Too late.' } }, 409),
+    );
+    setAccessToken('token-3');
+
+    await expect(apiPatch('/api/v1/applications/a-1', { course: 'BSIT' })).rejects.toMatchObject({
+      status: 409,
+      code: 'APPLICATION_NOT_EDITABLE',
+    });
+  });
+});
+
+describe('a multipart upload', () => {
+  const form = (): FormData => {
+    const body = new FormData();
+    body.set('file', new Blob(['pixels'], { type: 'image/png' }), 'photo.png');
+    body.set('type', 'photo');
+    return body;
+  };
+
+  it('carries the token, the cookies and the file part, and returns the metadata', async () => {
+    outcomes = [{ status: 201, body: { document: { id: 'd-1', version: 1 } } }];
+    setAccessToken('token-5');
+
+    const result = await apiPostForm<{ document: { id: string } }>(
+      '/api/v1/applications/a-1/documents',
+      form(),
+    );
+
+    const request = uploads[0];
+    expect(request?.method).toBe('POST');
+    expect(request?.url).toBe('/api/v1/applications/a-1/documents');
+    expect(result).toEqual({ document: { id: 'd-1', version: 1 } });
+    expect(request?.withCredentials).toBe(true);
+    expect(request?.requestHeaders.get('Authorization')).toBe('Bearer token-5');
+    expect(request?.requestHeaders.has('Content-Type')).toBe(false);
+    expect(request?.form?.get('type')).toBe('photo');
+  });
+
+  it('reports the bytes sent as fractions, before the answer arrives', async () => {
+    outcomes = [{ status: 201, body: { document: { id: 'd-1' } }, progress: [0.25, 0.5, 1] }];
+    setAccessToken('token-5');
+
+    const seen: number[] = [];
+    await apiPostForm('/api/v1/applications/a-1/documents', form(), (fraction) =>
+      seen.push(fraction),
+    );
+
+    expect(seen).toEqual([0.25, 0.5, 1]);
+  });
+
+  it('is not sent at all when there is no token to carry', async () => {
+    outcomes = [{ status: 201, body: { document: { id: 'd-1' } } }];
+
+    await apiPostForm('/api/v1/applications/a-1/documents', form());
+    expect(uploads[0]?.requestHeaders.has('Authorization')).toBe(false);
+  });
+
+  it('hands a size refusal back as the server message, without refreshing', async () => {
+    outcomes = [
+      {
+        status: 413,
+        body: { error: { code: 'FILE_TOO_LARGE', message: 'The file is over 5 MB.' } },
+      },
+    ];
+    setAccessToken('token-5');
+
+    const renew = vi.fn(async () => true);
+    setTokenRejectedHandler(renew);
+
+    const error = await apiPostForm('/api/v1/applications/a-1/documents', form()).catch(
+      (cause: unknown) => cause,
+    );
+
+    expect(error).toBeInstanceOf(ApiRequestError);
+    expect((error as ApiRequestError).status).toBe(413);
+    expect((error as ApiRequestError).code).toBe('FILE_TOO_LARGE');
+    expect(renew).not.toHaveBeenCalled();
+    expect(uploads.length).toBe(1);
+  });
+
+  it('renews a dead token and replays the file exactly once', async () => {
+    outcomes = [
+      { status: 401, body: { error: { code: 'TOKEN_EXPIRED', message: 'Expired.' } } },
+      { status: 201, body: { document: { id: 'd-1' } } },
+    ];
+    setAccessToken('token-stale');
+
+    const renew = vi.fn(async () => {
+      setAccessToken('token-fresh');
+      return true;
+    });
+    setTokenRejectedHandler(renew);
+
+    await expect(
+      apiPostForm<{ document: { id: string } }>('/api/v1/applications/a-1/documents', form()),
+    ).resolves.toEqual({ document: { id: 'd-1' } });
+
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(uploads[0]?.requestHeaders.get('Authorization')).toBe('Bearer token-stale');
+    expect(uploads[1]?.requestHeaders.get('Authorization')).toBe('Bearer token-fresh');
+    // The replayed request is the same file, not an empty body.
+    expect(uploads[1]?.form?.get('type')).toBe('photo');
+  });
+
+  it('reads an unreachable server as offline, the same way the panels do', async () => {
+    outcomes = [{ status: 0, networkError: true }];
+    setAccessToken('token-5');
+
+    const error = await apiPostForm('/api/v1/applications/a-1/documents', form()).catch(
+      (cause: unknown) => cause,
+    );
+
+    expect(error).not.toBeInstanceOf(ApiRequestError);
+    expect(isOfflineError(error)).toBe(true);
+  });
+
+  it('keeps an unparseable failure body as a status rather than a parse crash', async () => {
+    outcomes = [{ status: 502, bodyText: '<html>gateway down</html>' }];
+    setAccessToken('token-5');
+
+    await expect(apiPostForm('/api/v1/applications/a-1/documents', form())).rejects.toMatchObject({
+      status: 502,
+      code: 'UNKNOWN_ERROR',
+    });
+  });
+
+  it('tells the student how far it got even when the upload is then refused', async () => {
+    // The screen clears its progress bar in the mutation's error callback, which only works
+    // if the bar was driven by real events on the way to the refusal.
+    outcomes = [
+      {
+        status: 422,
+        progress: [0.25, 0.75],
+        body: {
+          error: {
+            code: 'INVALID_IMAGE',
+            message: 'The file is not a JPG or PNG image.',
+            details: [{ path: 'file', message: 'The file is not a JPG or PNG image.' }],
+          },
+        },
+      },
+    ];
+    setAccessToken('token-5');
+
+    const seen: number[] = [];
+    const error = await apiPostForm('/api/v1/applications/a-1/documents', form(), (fraction) =>
+      seen.push(fraction),
+    ).catch((cause: unknown) => cause);
+
+    expect(seen).toEqual([0.25, 0.75]);
+    expect((error as ApiRequestError).code).toBe('INVALID_IMAGE');
+    expect((error as ApiRequestError).details).toEqual([
+      { path: 'file', message: 'The file is not a JPG or PNG image.' },
+    ]);
+  });
+
+  it('reads an answer with no body as no payload, not as a parse error', async () => {
+    outcomes = [{ status: 204 }];
+    setAccessToken('token-5');
+
+    await expect(
+      apiPostForm('/api/v1/applications/a-1/documents', form()),
+    ).resolves.toBeUndefined();
   });
 });

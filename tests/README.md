@@ -21,6 +21,24 @@ tests/
   postman/         Exported collection for the API demo
 ```
 
+Nothing in that layout exists yet, and it would be misleading to leave it looking like a to-do
+list a reader can tick. The current state, as of Phase 4:
+
+- **`integration/` will not be created.** The live-PostgreSQL suite lives in
+  `backend/test-integration/` and runs with `npm run test:integration` (83 tests over 6 files),
+  because it needs the backend's own server, migration runner and storage provider, and a
+  directory that cannot be mistaken for the unit suite. The first four bullets above are
+  covered for the parts that exist: the duplicate-student-number case is tested there, the RFID
+  and release cases arrive with Phase 5.
+- **`e2e/` is still unbuilt.** `playwright` is not installed, so the student journey - apply,
+  upload, submit, get sent back, correct, resubmit - was verified by hand in a real browser on
+  2026-11-06 and is described in `README.md`, not asserted by code. The unit suite cannot
+  substitute for it: `vitest.config.ts` has no DOM environment, so the React components are not
+  rendered by any test.
+- **`fixtures/`** exists only as `backend/test/support/image-fixtures.ts` (the PNG and JPEG
+  builders the upload tests share). Real student data and real photographs never go in here.
+- **`postman/`** is unbuilt; the API is currently exercised through `supertest`.
+
 Conventions:
 
 - `rh_sti_id_test` is a separate database (see `database/SETUP.md`) so a test run can

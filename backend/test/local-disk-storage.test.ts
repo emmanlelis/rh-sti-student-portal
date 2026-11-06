@@ -1,8 +1,8 @@
-import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   InvalidStorageKeyError,
@@ -31,6 +31,11 @@ let root: string;
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'rh-sti-storage-'));
   await ensureStorageRoot(root);
+});
+
+// Without this, every test leaves its directory behind in the system temp folder forever.
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true, maxRetries: 2 });
 });
 
 function storage() {

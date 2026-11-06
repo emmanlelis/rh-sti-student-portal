@@ -74,8 +74,9 @@ export function WelcomePage(): ReactNode {
           <li className="rounded-md bg-surface-muted p-3">
             <p className="font-semibold text-ink">Working</p>
             <p className="mt-1 text-ink-muted">
-              Sign-in for students and administrators, the review queue with a verdict per part of
-              an application, and the status history behind every decision.
+              Sign-in for students and administrators, the application form with photograph and
+              signature uploads, the review queue with a verdict per part of an application, and the
+              status history behind every decision.
             </p>
           </li>
           <li className="rounded-md bg-surface-muted p-3">
@@ -88,8 +89,8 @@ export function WelcomePage(): ReactNode {
           <li className="rounded-md bg-surface-muted p-3">
             <p className="font-semibold text-ink">Not built yet</p>
             <p className="mt-1 text-ink-muted">
-              The student application form and uploads, RFID assignment, printing and replacement
-              requests.
+              RFID assignment, card printing and replacement requests - so no physical ID exists at
+              the end of this build.
             </p>
           </li>
         </ul>

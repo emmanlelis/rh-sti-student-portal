@@ -4,10 +4,10 @@ Web-based system for managing student records and processing RFID-enabled studen
 identification cards: online ID applications, administrator verification, ID printing,
 RFID assignment and search, replacement requests, notifications and audit history.
 
-Academic Software Engineering project. Current state: **Phase 3 implemented**
-(scaffold, authentication and roles with sign-in screens, student applications with
-photo and signature upload, the administrator's review queue and the application
-status history behind every decision).
+Academic Software Engineering project. Current state: **Phase 4 implemented**
+(scaffold, authentication and roles with sign-in screens, the student's application form
+with photo and signature upload and submission, and the administrator's review queue with
+the application status history behind every decision).
 
 ---
 
@@ -66,7 +66,7 @@ curl http://127.0.0.1:4000/api/v1/health/ready   # database + storage, 503 when 
 ## Layout
 
 ```
-shared/     status enums, transition rules, RFID UID normalisation, field formats, upload limits
+shared/     status enums, transition rules, RFID UID normalisation, field formats and limits, upload limits
 backend/    Express 5 API: config -> db (SQL migrations) -> http -> api -> modules -> services/storage
 backend/test-integration/  the live-PostgreSQL suite (`npm run test:integration`)
 frontend/   React 19 + Vite + Tailwind 4, mobile-first shell
@@ -80,58 +80,62 @@ is how a duplicate RFID assignment gets missed.
 
 ## Build status
 
-Verified on 2026-11-05 (Phases 0-3 plus the final review fixes, against a real PostgreSQL 16.15 server):
+Verified on 2026-11-06 (Phase 4, against a real PostgreSQL 16.15 server):
 
 - `npm run lint` - 0 problems; `npm run typecheck` - clean in `shared`, `backend`, `frontend`
-- `npm test` - 236 tests passing across 15 files, with no database required: auth and RBAC,
+- `npm test` - 288 tests passing across 18 files, with no database required: auth and RBAC,
   application lifecycle, the review queue and decision rules, upload validation, storage
-  provider, the browser client's token plumbing, and the schema-contract tests that fail the
-  build when a migration CHECK drifts from `@rh-sti/shared`
-- `npm run test:integration` - 74 tests passing across 5 files against `rh_sti_id_test`:
+  provider, the browser client's request and token plumbing, the application form's rules, and
+  the schema-contract tests that fail the build when a migration CHECK or a zod schema drifts
+  from `@rh-sti/shared`
+- `npm run test:integration` - 83 tests passing across 6 files against `rh_sti_id_test`:
   real migrations applied through `npm run db:migrate`, real rows, real argon2 hashes, real
-  bytes on real disk, real constraint violations (23514/23505/23503) asserted by error code, and a
-  transaction proved by a trigger that makes the history insert fail
-- `npm run db:migrate` - applied all five migrations to `rh_sti_id`; `npm run db:status`
-  reports `completedCount: 5, pending: []`. Rollback was proved on `rh_sti_id_test` only:
-  `db:rollback` reverted all five, `application_status_history`, its append-only trigger and
-  `reject_append_only_write()` were gone, and a fresh `db:migrate` rebuilt them with the
-  history's `application_id` rule at `RESTRICT`. On the live development database a decided
-  application now refuses deletion with 23503 and keeps its three history rows.
-- `npm run dev` with the database live: `/api/v1/health` 200 and `/api/v1/health/ready`
-  200 with `database: "ok", storage: "ok"`
-- `npm run build` - `tsup` bundle and `vite build` both produce `dist/`
+  bytes on real disk, real constraint violations (23514/23505/23503) asserted by error code, a
+  transaction proved by a trigger that makes the history insert fail, and the sequence of
+  requests the student's form actually sends - an empty-body draft, four patches that each carry
+  one field, three uploads of which one replaces another, a submit, and then a send-back
+  corrected and resubmitted on the same application - proved against real rows, with a second
+  student refused at every one of those endpoints
+- `npm run db:status` - `completedCount: 5, pending: []`. Phase 4 added no migration: the form
+  reaches columns Phases 2 and 3 already created
+- `npm run build` - `tsup` bundle (`backend/dist/server.js`, 96.5 kB) and `vite build`
+  (199 modules, `index.js` 419 kB / 127 kB gzipped, CSS 22 kB) both produce `dist/`
 - `npm run format:check` - Prettier clean
-- `npm run db:create-admin -w @rh-sti/backend` - created an administrator against the live
-  server, and a re-run reported the existing one without changing it
-- `npm run storage:sweep -w @rh-sti/backend` - against the live database it left a five-minute-old
-  orphan alone (the grace window), then found the one orphan the smoke test produced, and
-  `--apply` deleted exactly that file; a re-run reports `storedFiles: 4, documentRows: 4,
-  orphans: 0`
-- The Phase 3 screens in a real browser (Chrome through the Vite dev server): signed-out
-  landing page, a wrong-password attempt refused without saying which half was wrong,
-  student and administrator sign-in, role navigation, sign-out, an approval and a send-back
-  recorded from the review screen and read back on the student's timeline, the queue
-  dropping a decided application, and the photograph and signature drawn from the
-  bearer-only bytes endpoint through a blob URL
-- The review fixes in the same browser session: a send-back refused until a part is marked
-  rejected, the remark textarea stopping at the 2,000-character limit the API enforces, the
-  typed remark surviving a 409 from a decision a second administrator had already recorded,
-  the object URL behind a signature revoked when the screen is left and a new one made on
-  return, and a resubmitted application showing three pending verdicts with the round that
-  refused it still on the timeline
+- The student's application form in a real browser (Chrome through the Vite dev server): Start
+  button creating one draft and a reload returning the same one; the five fields saving a draft
+  and refusing an invalid value before the request; the 60-character counter reaching the API's
+  own refusal; a `.txt` file refused locally with no request sent; a photograph uploading with
+  a real progress bar and replacing itself to version 2; Review showing what is on file and the
+  Submit button staying blocked until the confirmation is ticked; the application appearing in
+  the administrator's queue; a send-back naming the part; the student correcting on the same
+  application with the earlier remark still shown; the resubmission arriving with three pending
+  verdicts and the previous round still on the timeline; and the whole page read-only and
+  unchanged after a full reload
+
+Carried over from the Phase 3 verification, not re-run for this phase: `npm run db:create-admin
+-w @rh-sti/backend` (created an administrator against the live server; a re-run reported the
+existing one without changing it) and `npm run storage:sweep -w @rh-sti/backend` (left a
+five-minute-old orphan alone under the grace window, found the smoke test's orphan, deleted
+exactly that file with `--apply`, and then reported `orphans: 0`). Also from that round, and
+still the reason the migration set is trusted: `db:rollback` on `rh_sti_id_test` reverted all
+five migrations - `application_status_history`, its append-only trigger and
+`reject_append_only_write()` gone - and a fresh `db:migrate` rebuilt them with the history's
+`application_id` rule at `RESTRICT`; on the live development database a decided application
+refuses deletion with 23503 and keeps its history rows.
 
 Not yet executed anywhere: the GitHub Actions pipeline (the repository has no remote, so
 [.github/workflows/ci.yml](.github/workflows/ci.yml) is unrun) and a backup/restore drill.
-The review screens were checked by hand, not by a test runner - the project has no browser
-test harness until Phase 7, so only the client's request and token plumbing is covered by
-`npm test`. Local verification stands in for the pipeline for now.
+The screens - the form and the review queue alike - are checked by hand, not by a test runner:
+the project has no browser test harness until Phase 7 and the unit suite has no DOM environment,
+so what `npm test` covers on the client is its requests, its rules and its token plumbing.
+Local verification stands in for the pipeline for now.
 
 ## Where to read next
 
-1. [docs/architecture.md](docs/architecture.md) - tiers, modules, auth, applications and uploads, review and status history, RFID model
+1. [docs/architecture.md](docs/architecture.md) - tiers, modules, auth, applications and uploads, review and status history, the student application form, RFID model
 2. [database/ERD.md](database/ERD.md) - schema and the constraints that enforce the business rules
-3. [docs/decisions.md](docs/decisions.md) - why Knex, why TypeScript is pinned, why uploads are sniffed not trusted
-4. Phase plan: printing (Phase 4). Not built: the student application form and upload UI, so applications are created by the API
+3. [docs/decisions.md](docs/decisions.md) - why Knex, why TypeScript is pinned, why uploads are sniffed not trusted, why one upload path uses `XMLHttpRequest`
+4. Phase plan: RFID and printing (Phase 5). Not built: card printing, RFID assignment and search, replacement requests and notifications - an application can be applied for, uploaded, submitted and reviewed entirely from the browser, but no ID exists yet
 
 ## Configuration
 

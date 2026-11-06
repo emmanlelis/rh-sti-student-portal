@@ -1,13 +1,16 @@
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 
 import type { MissingItemCode } from '@rh-sti/shared';
 
+import { ApplicationSubmission } from '../components/applications/ApplicationSubmission';
 import { DocumentImage } from '../components/applications/DocumentImage';
 import { ReviewVerdicts } from '../components/applications/ReviewVerdicts';
 import { StatusTimeline } from '../components/applications/StatusTimeline';
 import { EmptyPanel, ErrorPanel, LoadingPanel } from '../components/ui/feedback';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { useSession } from '../features/auth/session';
+import { useStartDraft } from '../features/applications/use-application-form';
 import { useMyApplication } from '../features/applications/use-application';
 import {
   accountTone,
@@ -17,12 +20,21 @@ import {
 } from '../lib/status-presentation';
 
 /**
- * What a student is allowed to see: their own application, and nothing else.
+ * What a student is allowed to see and do: their own application, and nothing else.
  *
  * There is no application number in the URL and no id to guess. The page asks the API for the
  * applications belonging to the signed-in account and follows the backend's ownership rule for
  * the timeline and the images. An administrator's remark appears here because requirement 6
  * says the student has to be able to read it - never the administrator's identity.
+ *
+ * Two faces, one page. While the application is a draft or has been sent back, the form and the
+ * uploads are the screen; once it is submitted, the same sections become read-only and the
+ * timeline is the interesting part. Which face to show is taken from the API's `isEditable`,
+ * never worked out locally - the rule about who may still change what belongs to the server.
+ *
+ * Opening this page never creates a record. A student who only wants to check their status gets
+ * no empty draft, and the button that does make one is the same idempotent request a reload
+ * would answer with the draft it already has.
  */
 
 const MISSING_ITEM_COPY: Record<MissingItemCode, string> = {
@@ -34,21 +46,12 @@ const MISSING_ITEM_COPY: Record<MissingItemCode, string> = {
 export function StudentApplicationPage(): ReactNode {
   const { student } = useSession();
   const { isLoading, error, application } = useMyApplication();
+  const [justSubmitted, setJustSubmitted] = useState(false);
 
   if (isLoading) return <LoadingPanel label="Loading your application." />;
   if (error) return <ErrorPanel error={error} context="your application" />;
 
-  if (!application) {
-    return (
-      <EmptyPanel>
-        <p className="font-semibold text-ink">There is no application on this account yet.</p>
-        <p className="mt-1">
-          The application form is not part of this phase, so a record created outside the browser
-          stays here as an empty draft until it is filled in.
-        </p>
-      </EmptyPanel>
-    );
-  }
+  if (!application) return <StartDraftPanel />;
 
   const { review, readiness, information } = application;
   const outstanding = readiness.missing;
@@ -76,6 +79,20 @@ export function StudentApplicationPage(): ReactNode {
         />
       </header>
 
+      {justSubmitted && !application.isEditable ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-success"
+        >
+          <p className="font-semibold">Your application is submitted.</p>
+          <p>
+            It is now in the review queue
+            {application.submittedAt ? ` as of ${formatDateTime(application.submittedAt)}` : ''}. An
+            administrator will decide, and you will see the result here.
+          </p>
+        </div>
+      ) : null}
+
       {student ? (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-hairline bg-surface p-4 text-sm">
           <span className="text-ink-muted">Student number</span>
@@ -94,59 +111,81 @@ export function StudentApplicationPage(): ReactNode {
           className="rounded-lg border border-amber-200 bg-amber-50 p-4"
         >
           <h2 id="remark-heading" className="text-sm font-semibold text-warning">
-            Remark from the review
+            {application.status === 'needs_correction'
+              ? 'What to correct'
+              : 'Remark from the review'}
           </h2>
           <p className="mt-1 whitespace-pre-line text-sm text-ink">{review.reason}</p>
         </section>
       ) : null}
 
-      {outstanding.length > 0 ? (
-        <section
-          aria-labelledby="outstanding-heading"
-          className="rounded-lg border border-hairline bg-surface p-4"
-        >
-          <h2 id="outstanding-heading" className="text-sm font-semibold text-ink">
-            Still outstanding
-          </h2>
-          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-ink-muted">
-            {outstanding.map((code) => (
-              <li key={code}>{MISSING_ITEM_COPY[code]}</li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
+      {application.isEditable ? (
+        <ApplicationSubmission
+          key={application.id}
+          application={application}
+          onSubmitted={() => setJustSubmitted(true)}
+        />
+      ) : (
+        <>
+          {outstanding.length > 0 ? (
+            <section
+              aria-labelledby="outstanding-heading"
+              className="rounded-lg border border-hairline bg-surface p-4"
+            >
+              <h2 id="outstanding-heading" className="text-sm font-semibold text-ink">
+                Still outstanding
+              </h2>
+              <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-ink-muted">
+                {outstanding.map((code) => (
+                  <li key={code}>{MISSING_ITEM_COPY[code]}</li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
 
-      <div className="grid gap-5 lg:grid-cols-2">
-        <section
-          aria-labelledby="documents-heading"
-          className="flex flex-col gap-5 rounded-lg border border-hairline bg-surface p-5"
-        >
-          <h2 id="documents-heading" className="text-base font-semibold text-ink">
-            Your uploads
-          </h2>
-          <DocumentImage document={application.documents.photo} kind="photo" />
-          <DocumentImage document={application.documents.signature} kind="signature" />
-        </section>
+          <div className="grid gap-5 lg:grid-cols-2">
+            <section
+              aria-labelledby="documents-heading"
+              className="flex flex-col gap-5 rounded-lg border border-hairline bg-surface p-5"
+            >
+              <h2 id="documents-heading" className="text-base font-semibold text-ink">
+                Your uploads
+              </h2>
+              <DocumentImage document={application.documents.photo} kind="photo" />
+              <DocumentImage document={application.documents.signature} kind="signature" />
+            </section>
 
-        <section
-          aria-labelledby="information-heading"
-          className="flex flex-col gap-4 rounded-lg border border-hairline bg-surface p-5"
-        >
-          <h2 id="information-heading" className="text-base font-semibold text-ink">
-            Information on file
-          </h2>
-          <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
-            <Field label="Full name" value={information.fullName} />
-            <Field label="Course" value={information.course} />
-            <Field label="Year level" value={information.yearLevel} />
-            <Field label="Address" value={information.address} />
-            <Field label="Contact number" value={information.contactNumber} />
-            <Field label="School email" value={information.schoolEmail} />
-          </dl>
+            <section
+              aria-labelledby="information-heading"
+              className="flex flex-col gap-4 rounded-lg border border-hairline bg-surface p-5"
+            >
+              <h2 id="information-heading" className="text-base font-semibold text-ink">
+                Information on file
+              </h2>
+              <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+                <Field label="Full name" value={information.fullName} />
+                <Field label="Course" value={information.course} />
+                <Field label="Year level" value={information.yearLevel} />
+                <Field label="Address" value={information.address} />
+                <Field label="Contact number" value={information.contactNumber} />
+                <Field label="School email" value={information.schoolEmail} />
+              </dl>
+            </section>
+          </div>
+        </>
+      )}
 
+      <section
+        aria-labelledby="verdicts-heading"
+        className="rounded-lg border border-hairline bg-surface p-5"
+      >
+        <h2 id="verdicts-heading" className="text-base font-semibold text-ink">
+          How each part was judged
+        </h2>
+        <div className="mt-4">
           <ReviewVerdicts review={review} />
-        </section>
-      </div>
+        </div>
+      </section>
 
       <section
         aria-labelledby="timeline-heading"
@@ -160,6 +199,42 @@ export function StudentApplicationPage(): ReactNode {
         </div>
       </section>
     </div>
+  );
+}
+
+/**
+ * The only way a record comes into existence from the browser.
+ *
+ * One button, one request, and the request is the one the backend already makes idempotent:
+ * press it twice, or press it after a reload, and the same draft comes back with the same
+ * application number.
+ */
+function StartDraftPanel(): ReactNode {
+  const start = useStartDraft();
+
+  return (
+    <EmptyPanel>
+      <div className="flex flex-col gap-3">
+        <p className="font-semibold text-ink">There is no application on this account yet.</p>
+        <p>
+          An application is a draft until you submit it: your name and student number are taken from
+          the school records, you fill in the rest, attach a photograph and a signature, and only
+          the Submit step tells the school anything.
+        </p>
+
+        {start.error ? <ErrorPanel error={start.error} context="your new application" /> : null}
+
+        <button
+          type="button"
+          id="start-application"
+          onClick={() => start.mutate()}
+          disabled={start.isPending}
+          className="w-fit rounded-md bg-brand-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-600 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {start.isPending ? 'Opening your application...' : 'Start my application'}
+        </button>
+      </div>
+    </EmptyPanel>
   );
 }
 

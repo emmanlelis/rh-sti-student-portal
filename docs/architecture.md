@@ -1,7 +1,7 @@
 # Architecture
 
-Status: **Phase 2 implemented** (auth, student records, applications, photo and signature
-upload). Scaffold approved in the Phase 1 analysis on 2026-10-31.
+Status: **Phase 4 implemented** (auth, student records, the student's application form with
+photo and signature upload and submission, and the administrator's review queue).
 
 ## Shape
 
@@ -42,7 +42,8 @@ repository. The one exception agreed up front: status transitions are guarded by
 | Status vocabularies | `statuses.ts` | DB CHECK constraints, API guards, UI badges |
 | Legal transitions | `transitions.ts` | review endpoints, student timeline |
 | UID canonicalisation | `rfid-uid.ts` | assign endpoint, search lookup, admin form |
-| Field formats | `identifiers.ts` | both zod layers |
+| Field formats | `identifiers.ts` | both zod layers, plus `PHONE_PATTERN` for the browser |
+| Application field limits and order | `application-fields.ts` | the API's request schema, the form's counters and hints, the contract test |
 | Submit readiness | `application-readiness.ts` | submit guard, student form |
 | Upload limits and field name | `uploads.ts` | multer limits, image validator, DB CHECK, form copy |
 
@@ -139,6 +140,58 @@ family. `ProtectedRoute` and the role navigation decide which screen a session l
 which is presentation, not protection: the API re-runs the ownership and role check on every
 request.
 
+## The student application form (Phase 4)
+
+Phase 4 is the browser reaching the endpoints Phases 2 and 3 already had. It adds no route, no
+column and no migration; what it adds is a page, the pure rules underneath it, and the tests
+that hold the two ends of the same contract together.
+
+```
+StudentApplicationPage   loads the application, decides read-only vs editable
+  └─ ApplicationSubmission   the five fields, the two uploads, review + confirmation
+       ├─ application-form-model   labels, validation, the patch, the submit gate
+       ├─ DocumentUpload            choose → sniff → preview → progress → version
+       └─ use-application-form      the four mutations and what they invalidate
+```
+
+`frontend/src/features/applications/application-form-model.ts` holds the rules rather than the
+component because a rule inside a component can only be checked by clicking it. Three
+distinctions do the work there: a *draft* save refuses only what the API would refuse (an
+over-length or malformed value), never what is merely unfinished; a *submission* requires all
+five fields, which is `validateInformation` plus the shared `computeApplicationReadiness`; and
+a server's refusal is mapped back onto the form by `issuesFromServer`, which separates "this
+field is wrong" from "this part is missing" so a missing photograph is not printed under the
+address box.
+
+Errors are marked up per field only once that field has been touched, Review has been
+attempted, or the API named it. A blank draft is a student who has not got there yet, not a
+page of five mistakes - the gate and the outstanding-items list still see every problem, so
+nothing reaches submission on the strength of a hidden one.
+
+Drafts are created on demand. Opening the page reads the student's applications and shows a
+Start control; the `POST /applications` call that creates a row happens when that control is
+used. `POST /applications` is get-or-continue, so a reload, a second tab or a returning
+student after a send-back all land on the same draft rather than a second one.
+
+Uploads are judged twice. `document-selection.ts` reads twelve header bytes and the file's size
+before anything leaves the device - so a file over the 5 MB limit and a renamed GIF are refused
+with no request sent - and then the server re-runs the same magic-byte and dimension rules on
+the bytes it actually received. The dimensions the browser cannot read from a header come from decoding the
+bitmap, and bytes that will not decode are sent rather than refused locally, because the API is
+the one that can name the reason. The request itself goes through `XMLHttpRequest` (see
+[decisions.md](decisions.md)); the progress bar is the only reason it is not `fetch`.
+
+Submission is deliberately two steps: Review shows what the school will see, and the button
+stays blocked until the student ticks a confirmation. A correction round reuses the same page -
+`needs_correction` is editable again, the previous values are already in the fields, and the
+resubmission goes through the same gate, with the API holding the row lock and resetting the
+verdicts.
+
+The student's own page is read-only once the application stops being editable, and which face to
+show comes from the API's `isEditable` rather than from a status compared locally: the rule about
+who may still change what belongs to the server. An upload or an edit attempted from a stale tab
+is therefore refused by the API, not merely hidden by the client.
+
 ## RFID design
 
 A UID is attached to an **ID record**, not to a student or an application. That is
@@ -156,7 +209,7 @@ shipped in Phase 5. Adding a real reader means one provider file and one button;
 route, service or table changes. Requirement 12 explicitly forbids assuming a model,
 and this is where that assumption would otherwise leak.
 
-## Printing (Phase 4)
+## Printing (Phase 5)
 
 Preview is rendered server-side from the **approved application snapshot**, never
 from the live `students` row, so a profile edited after approval cannot change what
