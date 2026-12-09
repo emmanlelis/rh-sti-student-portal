@@ -22,7 +22,11 @@ export const REDACTED_SENTINEL = '[redacted]';
  * - bare names cover a handler that logs a validated request body;
  * - `req.headers.*` / `res.headers.*` cover pino-http, which serialises the request
  *   and response under those keys (a bare `authorization` would match nothing there);
- * - one-level wildcards cover a session or user object logged alongside an id.
+ * - one-level wildcards cover a session or user object logged alongside an id;
+ * - `req.headers["x-device-key"]` covers the gate reader's credential, which pino-http
+ *   serialises with every other header on a scan request. Node lowercases incoming
+ *   header names, so the path is the hyphenated lowercase spelling - and every tap the
+ *   gate takes is one more line carrying it.
  *
  * fast-redact wildcards reach only one level deep, so a secret nested further down
  * is not covered - which is another reason handlers must log ids, not objects.
@@ -47,6 +51,7 @@ export const LOG_REDACT_PATHS: readonly string[] = [
   '*.refreshToken',
   'req.headers.authorization',
   'req.headers.cookie',
+  'req.headers["x-device-key"]',
   'res.headers["set-cookie"]',
 ];
 

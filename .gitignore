@@ -12,6 +12,8 @@ coverage/
 .env
 .env.*
 !.env.example
+config.h
+.pio/
 
 # Student photos/signatures are personal data; the runtime upload directory must
 # never be committed. Anchored on purpose: backend/src/services/storage/ is source

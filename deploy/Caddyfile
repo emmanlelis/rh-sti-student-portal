@@ -1,0 +1,55 @@
+# RH-STI ID Processing System - production front door.
+#
+# This is the reviewed source. The running copy lives OUTSIDE the repository at
+# C:\rh-sti\prod\Caddyfile, because editing this file changes nothing until it is copied there and
+# Caddy is reloaded. Deploy = copy this file, then `caddy reload --config C:\rh-sti\prod\Caddyfile`.
+#
+# What it does, and why each piece is here:
+#
+#   * Serves the built single-page app from C:\rh-sti\prod\frontend (a copy of frontend/dist).
+#     A rebuild therefore cannot half-replace the files a browser is downloading, and the served tree
+#     is a deployment artefact rather than something inside a working checkout.
+#   * Falls every unknown path back to index.html. The frontend router is BrowserRouter, so a reload
+#     on /admin/students or /campus-log is a request for a file that does not exist. Without the
+#     fallback the office sees a 404 for a page it was just looking at.
+#   * Proxies /api/* to the backend on 127.0.0.1:4000, which keeps the browser on ONE origin. The
+#     frontend already calls the API with a relative base, so no CORS preflight is involved and no
+#     frontend rebuild is needed for this.
+#   * Listens on :80 with no hostname, so the app is reachable as http://localhost and as
+#     http://<LAN address> without a second block. No TLS: this server is school-LAN only by
+#     decision, and a self-signed certificate would only teach everyone to click through the warning.
+#
+# The campus readers are NOT in this file. Their firmware posts to port 4000 directly, which is why
+# the backend binds 0.0.0.0:4000 and why a Caddy outage does not stop the gates.
+
+{
+	admin localhost:2019
+
+	log {
+		output file C:/rh-sti/prod/logs/caddy.log {
+			roll_size 20MiB
+			roll_keep 10
+			roll_compress
+		}
+		level INFO
+	}
+}
+
+:80 {
+	encode gzip
+
+	handle /api/* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle {
+		root * "C:/rh-sti/prod/frontend"
+
+		try_files {path} /index.html
+
+		file_server
+
+		header /assets/* Cache-Control "public, max-age=31536000, immutable"
+		header /index.html Cache-Control "no-store"
+	}
+}

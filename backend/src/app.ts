@@ -23,6 +23,17 @@ export function createApp(deps: ApiDependencies | null = null): Express {
 
   app.disable('x-powered-by');
 
+  // Production puts Caddy in front of this process, and a proxy makes every connection arrive from
+  // 127.0.0.1. The rate limiters key on the client address, so without this the whole school shares
+  // one login budget and one gate-tap budget: a handful of mistyped passwords in the office would
+  // lock out every other desk, and the two doors would spend each other's allowance.
+  //
+  // `loopback` rather than `true`: `X-Forwarded-For` is believed only when the connection itself came
+  // from this machine, which is how Caddy reaches the API. A client that connects directly - or one
+  // that sends the header hoping to be counted somewhere else - gets its own real address instead of
+  // a fabricated one.
+  app.set('trust proxy', 'loopback');
+
   // Helmet sets the browser-facing hardening headers. The CSP default is skipped for
   // now because the API only serves JSON and a strict CSP belongs with the Phase 3
   // asset hosting decision, not with a placeholder.
