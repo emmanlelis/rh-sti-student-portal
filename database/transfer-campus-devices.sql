@@ -186,6 +186,9 @@ BEGIN
       SELECT 'name is blank for ' || id AS detail
         FROM staged_campus_devices WHERE length(btrim(name)) = 0
       UNION ALL
+      SELECT 'location is blank for ' || name
+        FROM staged_campus_devices WHERE location IS NOT NULL AND length(btrim(location)) = 0
+      UNION ALL
       SELECT 'direction ''' || direction || ''' is not in/out for ' || coalesce(nullif(btrim(name), ''), id::text)
         FROM staged_campus_devices WHERE direction NOT IN ('in', 'out')
       UNION ALL
