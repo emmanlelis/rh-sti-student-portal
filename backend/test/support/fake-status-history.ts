@@ -46,4 +46,20 @@ export class FakeStatusHistoryRepository implements StatusHistoryRepository {
   async listFor(applicationId: string): Promise<readonly StatusHistoryEntry[]> {
     return this.forApplication(applicationId);
   }
+
+  /**
+   * The one door in this table, and the reason it exists: a purge.
+   *
+   * `append` is the only other writer here, and the entries are `readonly` for the same reason the
+   * trigger exists — but the real transaction does delete an application's decisions when it purges
+   * the row, on the strength of a ticket no other statement can hold. The fake drops them on the same
+   * call, so a test that asserts what a purge leaves behind sees the same emptiness PostgreSQL does.
+   * What the fake cannot model is the refusal: that rule is a trigger, and the integration suite
+   * proves it.
+   */
+  removeFor(applicationId: string): void {
+    for (let index = this.entries.length - 1; index >= 0; index -= 1) {
+      if (this.entries[index]?.applicationId === applicationId) void this.entries.splice(index, 1);
+    }
+  }
 }

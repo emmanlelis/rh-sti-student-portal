@@ -23,6 +23,25 @@ export function documentStorageKey(documentId: string, extension: string): Stora
   return `${DOCUMENTS_STORAGE_PREFIX}/${documentId.slice(0, 2)}/${documentId}.${extension}`;
 }
 
+/**
+ * The prefix the orphan sweep and the health probe look under, kept separate from `documents`
+ * because the two kinds of object have different owners: one is swept by reference to
+ * `student_documents`, the other to a column on `students`.
+ */
+export const PROFILE_PHOTOS_STORAGE_PREFIX = 'profile-photos';
+
+/**
+ * The account's avatar, named the same way - from a fresh uuid, never from the student's id.
+ *
+ * A key per *upload* rather than one key per student is what makes a replacement safe to write: the
+ * new bytes land beside the old ones, the row is moved over in one statement, and only then does the
+ * old object go. Two students overwriting one `students/<id>.jpg` would need the file write inside
+ * the transaction, and a file write cannot roll back.
+ */
+export function profilePhotoStorageKey(photoId: string, extension: string): StorageKey {
+  return `${PROFILE_PHOTOS_STORAGE_PREFIX}/${photoId.slice(0, 2)}/${photoId}.${extension}`;
+}
+
 export function createStorageProvider(): StorageProvider {
   return createLocalDiskStorage({ root: storageRoot });
 }

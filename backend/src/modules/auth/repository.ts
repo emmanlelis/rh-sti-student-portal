@@ -50,6 +50,7 @@ export type NewSessionInput = {
 
 export interface AuthRepository {
   findUserByEmail(email: string): Promise<UserRow | null>;
+  findUserByStudentNumber(studentNumber: string): Promise<UserRow | null>;
   findUserById(userId: string): Promise<UserRow | null>;
   findStudentByUserId(userId: string): Promise<StudentRow | null>;
   findAccountByUserId(userId: string): Promise<StudentAccountRow | null>;
@@ -62,6 +63,9 @@ export interface AuthRepository {
   revokeSession(sessionId: string): Promise<void>;
   revokeSessionFamily(familyId: string): Promise<number>;
   revokeAllSessions(userId: string): Promise<number>;
+  findTotpSecret(userId: string): Promise<string | null>;
+  bindTotp(userId: string, secret: string): Promise<void>;
+  clearTotp(userId: string): Promise<void>;
 }
 
 type SessionDbRow = {
@@ -112,6 +116,26 @@ export function createAuthRepository(db: Knex): AuthRepository {
 
   return {
     findUserByEmail: (email) => users.findByEmail(email),
+
+    /**
+     * The other door to the same row: the number on the roster card, walked to its login.
+     *
+     * Three steps, because each one is already a filtered read with the right semantics -
+     * `findByNumber` hides a withdrawn student, `accountByStudentId` returns null for a roster
+     * row nobody has registered, and `findById` hides a soft-deleted login. A student number
+     * and its account are each unique (`students_number_unique`, `student_accounts_student_unique`),
+     * so this chain has exactly one answer or none, and no join here can pick the wrong user.
+     */
+    async findUserByStudentNumber(studentNumber) {
+      const student = await students.findByNumber(studentNumber);
+      if (!student) return null;
+
+      const account = await students.accountByStudentId(student.id);
+      if (!account) return null;
+
+      return users.findById(account.userId);
+    },
+
     findUserById: (userId) => users.findById(userId),
 
     async findStudentByUserId(userId) {
@@ -129,10 +153,27 @@ export function createAuthRepository(db: Knex): AuthRepository {
         const trxStudents = createStudentsRepository(trx);
         const trxUsers = createUsersRepository(trx);
 
-        // Reuse the academic record an admin already registered; otherwise create it.
-        let student = await trxStudents.findByNumber(input.student.studentNumber);
-        if (!student) {
-          student = await trxStudents.create(input.student);
+        // Reuse the academic record an admin already registered; otherwise create it. Either
+        // way the profile typed on the form reaches the row - as the record's first values when
+        // it is new, and as the student's own answer to the boxes they were asked about when the
+        // school wrote it first. A box sign-up does not have is left as the office left it.
+        //
+        // `findByNumber` hides a withdrawn roster row, so a number held by an account sitting in
+        // Recently Deleted reaches the INSERT, and `students_number_unique` - unique over the table,
+        // not over its live rows - is what answers it. Caught here rather than left to rise: the
+        // office's claim path already refuses such a number, and a sign-up that died as a 500 on a
+        // number that is simply still taken would be the worse answer.
+        const existing = await trxStudents.findByNumber(input.student.studentNumber);
+        let student: StudentRow;
+        try {
+          student = existing
+            ? await trxStudents.applyProfile(existing.id, input.student)
+            : await trxStudents.create(input.student);
+        } catch (error) {
+          if (isUniqueViolation(error, 'students_number_unique')) {
+            throw new AuthConflictError('studentNumber');
+          }
+          throw error;
         }
 
         let user: UserRow;
@@ -146,9 +187,6 @@ export function createAuthRepository(db: Knex): AuthRepository {
         } catch (error) {
           if (isUniqueViolation(error, 'users_email_unique')) {
             throw new AuthConflictError('email');
-          }
-          if (isUniqueViolation(error, 'students_number_unique')) {
-            throw new AuthConflictError('studentNumber');
           }
           throw error;
         }
@@ -226,6 +264,12 @@ export function createAuthRepository(db: Knex): AuthRepository {
         .whereNull('revoked_at')
         .update({ revoked_at: db.fn.now() });
     },
+
+    // The binding lives on the login row, so the users repository owns it; these three are delegation,
+    // not a second read path. `findTotpSecret` is the only function in the system that returns the key.
+    findTotpSecret: (userId) => users.findTotpSecret(userId),
+    bindTotp: (userId, secret) => users.bindTotp(userId, secret),
+    clearTotp: (userId) => users.clearTotp(userId),
   };
 }
 

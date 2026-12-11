@@ -13,6 +13,8 @@ import {
   registerStudent,
   seedAdmin,
   upload,
+  verifyStudent,
+  verifyStudentAccount,
   type RegisteredStudent,
 } from './support/live-app.js';
 
@@ -38,12 +40,20 @@ beforeAll(() => {
   app = makeLiveApp();
 });
 
+/**
+ * What this student's form types, as one legal programme.
+ *
+ * The application asks for a grade, the track that grade is organised under and the cluster inside
+ * it, so all three are named here and they name one school answer rather than three free boxes: this
+ * student is in the Academic Track, so the cluster is one of the five that track offers.
+ */
 const INFORMATION = {
-  course: 'BS Computer Engineering',
-  yearLevel: '3',
+  grade: '11',
+  section: 'Rizal',
+  track: 'Academic Track',
+  cluster: 'Business and Entrepreneurship',
   address: 'Purok 4, Brgy. San Isidro',
   contactNumber: '09171234567',
-  schoolEmail: 'juan@rh-sti.edu.ph',
 };
 
 function patch(applicationId: string, token: string, body: Record<string, unknown>) {
@@ -98,6 +108,8 @@ async function submittedApplication(
   const draft = await openDraft(app, student.token, INFORMATION);
   await upload(app, student.token, draft.id, 'photo', jpegBuffer(220, 280));
   await upload(app, student.token, draft.id, 'signature', pngBuffer(260, 90));
+  // The office judges the account before the student may ask: an unverified one is refused below.
+  await verifyStudentAccount(app, student);
 
   const response = await submit(draft.id, student.token);
   if (response.status !== 200) {
@@ -114,18 +126,19 @@ describe('the sequence the form sends', () => {
     const opened = await openDraft(app, student.token, {});
     expect(opened.applicationNumber).toBe(`APP-${new Date().getFullYear()}-000001`);
 
-    const first = await patch(opened.id, student.token, { course: INFORMATION.course });
+    const first = await patch(opened.id, student.token, { track: INFORMATION.track });
     expect(first.status).toBe(200);
     expect(first.body.application.readiness.missing).toEqual(
       expect.arrayContaining(['student_information', 'photograph', 'signature']),
     );
 
-    await patch(opened.id, student.token, { yearLevel: INFORMATION.yearLevel });
+    await patch(opened.id, student.token, { grade: INFORMATION.grade });
+    await patch(opened.id, student.token, { section: INFORMATION.section });
+    // A cluster on its own is a legal save: the track it belongs under is already on the row, and
+    // the request that cannot see it does not get to veto the answer.
+    await patch(opened.id, student.token, { cluster: INFORMATION.cluster });
     await patch(opened.id, student.token, { address: INFORMATION.address });
-    await patch(opened.id, student.token, {
-      contactNumber: INFORMATION.contactNumber,
-      schoolEmail: INFORMATION.schoolEmail,
-    });
+    await patch(opened.id, student.token, { contactNumber: INFORMATION.contactNumber });
 
     await upload(app, student.token, opened.id, 'photo', jpegBuffer(240, 320));
     const replaced = await upload(app, student.token, opened.id, 'photo', pngBuffer(300, 400));
@@ -140,13 +153,19 @@ describe('the sequence the form sends', () => {
       widthPx: 300,
     });
 
+    await verifyStudentAccount(app, student);
     const submitted = await submit(opened.id, student.token);
     expect(submitted.status).toBe(200);
     expect(submitted.body.application).toMatchObject({ status: 'submitted' });
 
     const row = await testKnex('id_applications').where({ id: opened.id }).first();
     expect(row?.status).toBe('submitted');
-    expect(row?.course).toBe(INFORMATION.course);
+    expect(row?.track).toBe(INFORMATION.track);
+    expect(row?.grade).toBe(INFORMATION.grade);
+    // The column the rename added, proven to survive the whole trip: typed in a PATCH of its own,
+    // read back off the row the submission froze.
+    expect(row?.cluster).toBe(INFORMATION.cluster);
+    expect(row?.section).toBe(INFORMATION.section);
     expect(row?.submitted_at).toBeInstanceOf(Date);
 
     // Two photographs on the table, one of them current: replacing is not deleting.
@@ -158,6 +177,39 @@ describe('the sequence the form sends', () => {
         .map((d) => d.document_type)
         .sort(),
     ).toEqual(['photo', 'signature']);
+  });
+
+  it('refuses a form whose boxes were filled but never saved', async () => {
+    // The submit judges the columns; the form judged the typing. A student who entered all six
+    // fields, uploaded both documents and pressed nothing but Review reached this refusal and
+    // read it as a lie - the boxes on their screen said complete - so the API's side of the
+    // difference is worth pinning next to the gate in `toReview` that now prevents it.
+    const student = await registerStudent(app, { seed: 79 });
+    const draft = await openDraft(app, student.token, {});
+
+    await upload(app, student.token, draft.id, 'photo', jpegBuffer(240, 320));
+    await upload(app, student.token, draft.id, 'signature', pngBuffer(300, 110));
+    await verifyStudentAccount(app, student);
+
+    const refused = await submit(draft.id, student.token);
+    expect(refused.status).toBe(422);
+    expect(refused.body.error.message).toBe('The application is not complete yet.');
+    expect(refused.body.error.details).toEqual([
+      {
+        path: 'information',
+        message: 'Grade, section, track, cluster, address and contact number.',
+      },
+    ]);
+
+    // Nothing about what the student typed changed between the two requests - only where the
+    // school could read it. One PATCH and the same submit is accepted.
+    const saved = await patch(draft.id, student.token, INFORMATION);
+    expect(saved.status).toBe(200);
+    expect(saved.body.application.readiness).toEqual({ canSubmit: true, missing: [] });
+
+    const submitted = await submit(draft.id, student.token);
+    expect(submitted.status).toBe(200);
+    expect(submitted.body.application.status).toBe('submitted');
   });
 
   it('refuses a request that carries no body, which is why the form sends an empty object', async () => {
@@ -180,26 +232,42 @@ describe('the sequence the form sends', () => {
     expect(opened.applicationNumber).toBe(`APP-${new Date().getFullYear()}-000001`);
   });
 
-  it('refuses a course one character past the limit the form counts down to', async () => {
+  it('refuses an address one character past the limit the form counts down to', async () => {
     const student = await registerStudent(app, { seed: 72 });
     const draft = await openDraft(app, student.token, {});
 
     const atLimit = await patch(draft.id, student.token, {
-      course: 'x'.repeat(APPLICATION_TEXT_LIMITS.course),
+      address: 'x'.repeat(APPLICATION_TEXT_LIMITS.address),
     });
     expect(atLimit.status).toBe(200);
 
     const over = await patch(draft.id, student.token, {
-      course: `${'x'.repeat(APPLICATION_TEXT_LIMITS.course)}y`,
+      address: `${'x'.repeat(APPLICATION_TEXT_LIMITS.address)}y`,
     });
     expect(over.status).toBe(422);
     expect(over.body.error.details.map((detail: { path: string }) => detail.path)).toContain(
-      'course',
+      'address',
     );
 
     // The refused value never reached the row.
     const row = await testKnex('id_applications').where({ id: draft.id }).first();
-    expect(row?.course).toBe('x'.repeat(APPLICATION_TEXT_LIMITS.course));
+    expect(row?.address).toBe('x'.repeat(APPLICATION_TEXT_LIMITS.address));
+
+    // The three choices the school owns are refused in the same place and for the same reason: not
+    // for length, but because a TechPro cluster under the Academic Track is a contradiction the card
+    // would have to print. Nothing of the refused pair reached the row either.
+    const mismatched = await patch(draft.id, student.token, {
+      track: 'TechPro Track',
+      cluster: INFORMATION.cluster,
+    });
+    expect(mismatched.status).toBe(422);
+    expect(mismatched.body.error.details.map((detail: { path: string }) => detail.path)).toContain(
+      'cluster',
+    );
+
+    const afterMismatch = await testKnex('id_applications').where({ id: draft.id }).first();
+    expect(afterMismatch?.track).toBeNull();
+    expect(afterMismatch?.cluster).toBeNull();
   });
 
   it('keeps a draft out of the review queue until the student submits', async () => {
@@ -213,6 +281,7 @@ describe('the sequence the form sends', () => {
     await upload(app, student.token, draft.id, 'signature', pngBuffer(260, 90));
     expect((await queue(admin.token)).body.items).toHaveLength(0);
 
+    await verifyStudent(app, admin.token, student.studentId);
     await submit(draft.id, student.token);
 
     const items = (await queue(admin.token)).body.items;
@@ -220,8 +289,8 @@ describe('the sequence the form sends', () => {
     expect(items[0]).toMatchObject({
       applicationId: draft.id,
       status: 'submitted',
-      course: INFORMATION.course,
-      yearLevel: INFORMATION.yearLevel,
+      grade: INFORMATION.grade,
+      track: INFORMATION.track,
       review: { photo: 'pending', signature: 'pending', info: 'pending', reason: null },
     });
   });
@@ -344,7 +413,11 @@ describe('ownership, at every endpoint the form touches', () => {
     const other = await registerStudent(app, { seed: 78, studentNumber: '2026-08002' });
     const draft = await openDraft(app, owner.token, {});
 
-    expect((await patch(draft.id, other.token, { course: 'BSHM' })).status).toBe(403);
+    // The intruder's account is judged first, so the 403 on the submit is the ownership rule and
+    // not the account rule wearing the same status code.
+    await verifyStudentAccount(app, other);
+
+    expect((await patch(draft.id, other.token, { track: 'Academic Track' })).status).toBe(403);
     expect((await upload(app, other.token, draft.id, 'photo', jpegBuffer(200, 260))).status).toBe(
       403,
     );
@@ -353,7 +426,7 @@ describe('ownership, at every endpoint the form touches', () => {
     // Nothing at all was written by the three refusals.
     expect(await testKnex('student_documents').where({ application_id: draft.id })).toHaveLength(0);
     const row = await testKnex('id_applications').where({ id: draft.id }).first();
-    expect(row?.course).toBeNull();
+    expect(row?.track).toBeNull();
     expect(row?.status).toBe('draft');
   });
 

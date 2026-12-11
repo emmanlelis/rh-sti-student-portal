@@ -19,6 +19,9 @@ import {
   registerStudent,
   seedAdmin,
   upload,
+  verifyStudent,
+  verifyStudentAccount,
+  type RegisteredStudent,
 } from './support/live-app.js';
 
 /**
@@ -234,6 +237,9 @@ describe('replacement keeps history', () => {
     const draft = await openDraft(app, student.token);
     await upload(app, student.token, draft.id, 'photo', jpegBuffer());
     await upload(app, student.token, draft.id, 'signature', pngBuffer());
+    // Without the office's verdict the submit below is a 403 and the upload would still be allowed,
+    // which would leave this test asserting 409 about a draft that never left the student's hands.
+    await verifyStudentAccount(app, student);
     await request(app)
       .post(`${API}/applications/${draft.id}/submit`)
       .set('Authorization', `Bearer ${student.token}`)
@@ -317,5 +323,350 @@ describe('reading the stored bytes back', () => {
     expect(response.body.error.code).toBe('INTERNAL_ERROR');
     // The row is still there - a missing file is an operator problem, not a student's.
     expect(await documentRow(documentId)).toBeTruthy();
+  });
+});
+
+/**
+ * The card desk replacing a picture.
+ *
+ * Phase 7's print screen writes through `POST /students/:studentId/documents`, which is the same
+ * bytes, the same validator, the same private volume and the same locked three-tier transaction as
+ * the student's own upload. What it is not is the student's window: an application reaches the print
+ * queue once it has been approved, which is precisely the status the route above refuses, so the one
+ * exception has its own path and its own middleware rather than a looser check inside the old one.
+ *
+ * Two things here can only be seen against a real database and a real disk: that the desk's write
+ * lands on a closed application without reopening anything, and that it lands on nothing else - not
+ * the roster row, not the application's status, not the history, and not the print log.
+ */
+
+async function officeUpload(
+  app: Express,
+  token: string,
+  studentId: string,
+  applicationId: string,
+  type: string,
+  body: Buffer,
+  options: { filename?: string; contentType?: string } = {},
+) {
+  return request(app)
+    .post(`${API}/students/${studentId}/documents`)
+    .set('Authorization', `Bearer ${token}`)
+    .field('type', type)
+    .field('applicationId', applicationId)
+    .attach('file', body, {
+      filename: options.filename ?? '..\\Desktop\\card photo FINAL.jpg',
+      contentType: options.contentType ?? 'image/jpeg',
+    });
+}
+
+/** Registration, both uploads, the office's verdict, the submit and the approval - all by route. */
+async function approvedAtTheDesk(seed: number): Promise<{
+  student: RegisteredStudent;
+  applicationId: string;
+  office: { id: string; email: string; token: string };
+}> {
+  const student = await registerStudent(app, { seed });
+  const office = await seedAdmin(app);
+
+  const draft = await openDraft(app, student.token, COMPLETE_INFORMATION);
+  await upload(app, student.token, draft.id, 'photo', jpegBuffer(100, 120));
+  await upload(app, student.token, draft.id, 'signature', pngBuffer(120, 40));
+  await verifyStudent(app, office.token, student.studentId);
+
+  const submitted = await request(app)
+    .post(`${API}/applications/${draft.id}/submit`)
+    .set('Authorization', `Bearer ${student.token}`)
+    .send();
+  if (submitted.status !== 200) {
+    throw new Error(`Submit failed: ${submitted.status} ${JSON.stringify(submitted.body)}`);
+  }
+
+  const decided = await request(app)
+    .post(`${API}/applications/${draft.id}/decision`)
+    .set('Authorization', `Bearer ${office.token}`)
+    .send({ decision: 'approve' });
+  if (decided.status !== 200) {
+    throw new Error(`Approval failed: ${decided.status} ${JSON.stringify(decided.body)}`);
+  }
+
+  return { student, applicationId: draft.id, office };
+}
+
+describe('the card desk replaces a picture', () => {
+  it('writes a second current photo onto an application the student closed', async () => {
+    const { student, applicationId, office } = await approvedAtTheDesk(55);
+    const first = await testKnex('student_documents')
+      .where({ application_id: applicationId, document_type: 'photo', is_current: true })
+      .first();
+    expect(first).toBeTruthy();
+
+    const bytes = jpegBuffer(240, 300);
+    const response = await officeUpload(
+      app,
+      office.token,
+      student.studentId,
+      applicationId,
+      'photo',
+      bytes,
+    );
+    expect(response.status).toBe(201);
+    expect(response.body.document).toMatchObject({
+      applicationId,
+      documentType: 'photo',
+      mimeType: 'image/jpeg',
+      version: 2,
+      isCurrent: true,
+      widthPx: 240,
+      heightPx: 300,
+    });
+
+    const secondId = response.body.document.id as string;
+    const row = await documentRow(secondId);
+    expect(row).toMatchObject({
+      student_id: student.studentId,
+      created_by: office.id,
+      // The desk's own write is not a verdict. `review_status` belongs to the reviewer, so a
+      // replacement picture arrives awaiting judgement rather than carrying one.
+      review_status: 'pending',
+      size_bytes: bytes.length,
+    });
+
+    const old = await documentRow(String(first?.id));
+    expect(old).toMatchObject({ is_current: false, version: 1 });
+    expect(old?.replaced_at).toBeInstanceOf(Date);
+
+    // Three objects on the volume for three rows: the superseded photo, the desk's replacement and
+    // the signature neither of them touched. A file with no row would be an orphan.
+    const rows = await testKnex('student_documents')
+      .where({ application_id: applicationId })
+      .select('storage_key');
+    expect(rows).toHaveLength(3);
+    expect(await storedKeys()).toEqual(rows.map((row) => String(row.storage_key)).sort());
+    expect(await readFile(storagePathFor(secondId, 'jpg'))).toEqual(bytes);
+
+    const currents = await testKnex('student_documents')
+      .where({ application_id: applicationId, document_type: 'photo', is_current: true })
+      .select('id');
+    expect(currents).toHaveLength(1);
+    expect(currents[0]?.id).toBe(secondId);
+
+    // Nothing the client named reached the row, the key or the response.
+    expect(JSON.stringify(row)).not.toContain('FINAL.jpg');
+    expect(JSON.stringify(response.body)).not.toMatch(/Desktop/u);
+  });
+
+  it('is refused to the student, who keeps only their own route', async () => {
+    const { student, applicationId } = await approvedAtTheDesk(56);
+    const before = await testKnex('student_documents').where({ application_id: applicationId });
+
+    const response = await officeUpload(
+      app,
+      student.token,
+      student.studentId,
+      applicationId,
+      'photo',
+      jpegBuffer(90, 90),
+    );
+    expect(response.status).toBe(403);
+
+    // The student's own path stays the answer, and it still says the window has closed.
+    const theirs = await upload(app, student.token, applicationId, 'photo', jpegBuffer(90, 90));
+    expect(theirs.status).toBe(409);
+
+    const after = await testKnex('student_documents').where({ application_id: applicationId });
+    expect(after).toHaveLength(before.length);
+  });
+
+  it('refuses an anonymous request before reading the file', async () => {
+    const { student, applicationId } = await approvedAtTheDesk(57);
+
+    const response = await request(app)
+      .post(`${API}/students/${student.studentId}/documents`)
+      .field('type', 'photo')
+      .field('applicationId', applicationId)
+      .attach('file', jpegBuffer(80, 80), 'no-token.jpg');
+
+    expect(response.status).toBe(401);
+    expect(
+      await testKnex('student_documents').where({ application_id: applicationId }),
+    ).toHaveLength(2);
+  });
+
+  it('refuses a request that does not name the application', async () => {
+    const { student, applicationId, office } = await approvedAtTheDesk(58);
+
+    const noField = await request(app)
+      .post(`${API}/students/${student.studentId}/documents`)
+      .set('Authorization', `Bearer ${office.token}`)
+      .field('type', 'photo')
+      .attach('file', jpegBuffer(80, 80), 'forgotten.jpg');
+    expect(noField.status).toBe(422);
+
+    const notUuid = await officeUpload(
+      app,
+      office.token,
+      student.studentId,
+      'not-an-application',
+      'photo',
+      jpegBuffer(80, 80),
+    );
+    expect(notUuid.status).toBe(422);
+
+    expect(
+      await testKnex('student_documents').where({ application_id: applicationId }),
+    ).toHaveLength(2);
+  });
+
+  it('refuses a pair of ids that does not belong together', async () => {
+    const juan = await approvedAtTheDesk(59);
+    const maria = await registerStudent(app, { seed: 60, studentNumber: '2026-08010' });
+    const draft = await openDraft(app, maria.token, COMPLETE_INFORMATION);
+
+    // A stale selection on the screen: the operator has Juan's card open and the body carries
+    // Maria's application. This is the one mistake a reprint cannot undo.
+    const response = await officeUpload(
+      app,
+      juan.office.token,
+      juan.student.studentId,
+      draft.id,
+      'photo',
+      jpegBuffer(150, 150),
+    );
+    expect(response.status).toBe(422);
+    expect(response.body.error.message).toMatch(/belong to the selected student/iu);
+
+    expect(await testKnex('student_documents').where({ application_id: draft.id })).toHaveLength(0);
+    expect(await storedKeys()).toHaveLength(2);
+  });
+
+  it('answers that the application does not exist', async () => {
+    const { student, office } = await approvedAtTheDesk(61);
+
+    const response = await officeUpload(
+      app,
+      office.token,
+      student.studentId,
+      '00000000-0000-4000-8000-000000000000',
+      'photo',
+      jpegBuffer(70, 70),
+    );
+    expect(response.status).toBe(404);
+    expect(response.body.error.message).toMatch(/Application/iu);
+  });
+
+  it('applies the same image rules to the bytes the desk sends', async () => {
+    const { student, applicationId, office } = await approvedAtTheDesk(62);
+    const before = await storedKeys();
+
+    const svg = await officeUpload(
+      app,
+      office.token,
+      student.studentId,
+      applicationId,
+      'photo',
+      svgBuffer(),
+    );
+    expect(svg.status).toBe(422);
+
+    const wrongType = await officeUpload(
+      app,
+      office.token,
+      student.studentId,
+      applicationId,
+      'passport',
+      jpegBuffer(70, 70),
+    );
+    expect(wrongType.status).toBe(422);
+
+    expect(await storedKeys()).toEqual(before);
+    expect(
+      await testKnex('student_documents').where({ application_id: applicationId }),
+    ).toHaveLength(2);
+  });
+
+  it('reaches the student and the reviewer as the bytes that are now current', async () => {
+    const { student, applicationId, office } = await approvedAtTheDesk(63);
+    const previous = await testKnex('student_documents')
+      .where({ application_id: applicationId, document_type: 'photo' })
+      .first();
+
+    const bytes = pngBuffer(200, 260);
+    const response = await officeUpload(
+      app,
+      office.token,
+      student.studentId,
+      applicationId,
+      'photo',
+      bytes,
+      { contentType: 'image/png' },
+    );
+    const secondId = response.body.document.id as string;
+    expect(response.body.document.contentPath).toBe(`${API}/documents/${secondId}/content`);
+
+    const served = await fetchBytes(
+      app,
+      response.body.document.contentPath as string,
+      student.token,
+    );
+    expect(served.status).toBe(200);
+    expect(served.body).toEqual(bytes);
+    expect(served.headers['cache-control']).toBe('private, no-store');
+
+    // The detail the print screen reads names the new version as the current photo.
+    const detail = await request(app)
+      .get(`${API}/applications/${applicationId}`)
+      .set('Authorization', `Bearer ${office.token}`);
+    expect(detail.status).toBe(200);
+    expect(detail.body.application.documents.photo).toMatchObject({ id: secondId, version: 2 });
+
+    // The superseded file is still readable, because the reviewer's history is why it exists.
+    const old = await fetchBytes(
+      app,
+      `${API}/documents/${String(previous?.id)}/content`,
+      student.token,
+    );
+    expect(old.status).toBe(200);
+  });
+
+  it('writes a document and nothing else', async () => {
+    const { student, applicationId, office } = await approvedAtTheDesk(64);
+
+    const rosterBefore = await testKnex('students').where({ id: student.studentId }).first();
+    const applicationBefore = await testKnex('id_applications')
+      .where({ id: applicationId })
+      .first();
+    const historyBefore = await testKnex('application_status_history').where({
+      application_id: applicationId,
+    });
+
+    const response = await officeUpload(
+      app,
+      office.token,
+      student.studentId,
+      applicationId,
+      'signature',
+      pngBuffer(260, 90),
+      { contentType: 'image/png' },
+    );
+    expect(response.status).toBe(201);
+
+    // The profile the registrar owns is not the card desk's to change: a replaced signature is a
+    // picture on a document, not a correction of the student's record.
+    expect(await testKnex('students').where({ id: student.studentId }).first()).toEqual(
+      rosterBefore,
+    );
+
+    const applicationAfter = await testKnex('id_applications').where({ id: applicationId }).first();
+    expect(applicationAfter).toMatchObject({ status: applicationBefore?.status });
+    expect(applicationAfter?.updated_at).toEqual(applicationBefore?.updated_at);
+
+    expect(
+      await testKnex('application_status_history').where({ application_id: applicationId }),
+    ).toHaveLength(historyBefore.length);
+    // Printing is decided at the machine, not at the upload: nothing here records an attempt or
+    // moves a card.
+    expect(await testKnex('id_print_events')).toHaveLength(0);
+    expect(await testKnex('id_records')).toHaveLength(0);
   });
 });

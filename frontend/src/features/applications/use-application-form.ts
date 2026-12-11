@@ -5,17 +5,21 @@ import { DOCUMENT_UPLOAD_FIELD, type UploadableDocumentType } from '@rh-sti/shar
 import { apiPatch, apiPost, apiPostForm } from '../../lib/api';
 import { applicationKeys } from './use-application';
 import type { InformationValues } from './application-form-model';
+import type { EmergencyContactValues } from './emergency-contact-form';
 import type { WireApplication, WireDocumentMetadata } from './types';
+import type { WireStudentRecord } from '../accounts/types';
 
 /**
- * The four requests a student's form can make, and what each one does to the caches.
+ * The five requests a student's form can make, and what each one does to the caches.
  *
- * None of them is a new endpoint. `POST /applications` is the idempotent get-or-continue that
+ * Four of them are not a new endpoint. `POST /applications` is the idempotent get-or-continue that
  * keeps a reloaded form on the same draft, `PATCH` carries only edited fields, the document
  * route is the multipart upload Phase 2 built, and `submit` is the transaction that writes the
- * status and its history row together.
+ * status and its history row together. The fifth is the one that does not touch the application at
+ * all - `PATCH /students/:id/emergency-contact` writes to the account behind the form, which is
+ * why it takes a student id beside the application id and invalidates a second cache with it.
  *
- * What is decided here is the cache discipline, and it is the same for all four: the response
+ * What is decided here is the cache discipline, and it is the same for all five: the response
  * is the application exactly as the server now holds it, so it is worth showing immediately -
  * but it arrives without a timeline, because these endpoints are not the detail endpoint. The
  * detail query is therefore invalidated rather than overwritten, which is what makes a new
@@ -81,6 +85,45 @@ export function useSaveInformation(applicationId: string | undefined) {
     },
     onSuccess: () => {
       refreshApplication(queryClient, applicationId ?? '', { queueChanged: true });
+    },
+  });
+}
+
+/**
+ * Correct the emergency contact the school holds about you.
+ *
+ * The one write this page makes that is not about the application. The contact belongs to the
+ * account, so the request names the student, not the draft, and it carries all three boxes even
+ * when only one changed - the endpoint replaces the whole contact, because a part of one is not an
+ * answer anybody could call. `buildEmergencyContactPatch` has already refused to send a body that
+ * says what the account says, so a press here always writes something.
+ *
+ * Two caches have to notice. The application view carries the account's live value, so the review
+ * step and the admin queue would otherwise show the old one; and the record the print desk reads
+ * for this student carries it too, so an administrator with that panel open is told the card would
+ * now describe somebody else. Neither is invalidated by the response: the contact is not a field of
+ * the application, and the answer to a PATCH here is a student record.
+ */
+export function useSaveEmergencyContact(
+  studentId: string | undefined,
+  applicationId: string | undefined,
+) {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (values: EmergencyContactValues) => {
+      if (!studentId) throw new Error('There is no student account to write the contact to.');
+      const record = await apiPatch<WireStudentRecord>(
+        `/api/v1/students/${studentId}/emergency-contact`,
+        values,
+      );
+      return record;
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['student-record', studentId] });
+      if (applicationId) {
+        refreshApplication(queryClient, applicationId, { queueChanged: false });
+      }
     },
   });
 }

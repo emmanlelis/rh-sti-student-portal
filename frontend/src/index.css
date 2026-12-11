@@ -62,3 +62,160 @@
     }
   }
 }
+
+/*
+ * Printing an ID card (Phase 7).
+ *
+ * The class names here are not styling choices: they are the contract between these rules and
+ * `features/print-id/print-layout.ts`, which exports the same tokens the components use. A rename on
+ * one side without the other prints a whole dashboard onto a card, which is the failure this file
+ * exists to prevent, so `print-layout.test.ts` asserts every token appears in this stylesheet.
+ *
+ * Three rules do the work:
+ *
+ * 1. The sheet is portalled to <body>, and while the Print ID screen is open the rest of the
+ *    document is hidden. `body.printing-id` is added and removed by that screen alone, so pressing
+ *    Ctrl+P anywhere else in the system still prints what is on it.
+ * 2. `page: rh-sti-id-card` puts the faces on the card-sized named page declared just below, rather
+ *    than changing the paper of every other print from this app. Where a browser ignores named
+ *    pages, the millimetre geometry still prints the card at its true size on whatever sheet is
+ *    loaded - the layout does not scale, only the surrounding paper changes.
+ * 3. Everything measured on the card is in millimetres and points (see `IdCardFace`), so what comes
+ *    off the printer is 54mm x 85.6mm rather than whatever a rem-based grid happened to reach.
+ */
+@media print {
+  /* CR80 / ISO ID-1, upright, one face per page, no printer margin: the card is cut to this box. */
+  @page rh-sti-id-card {
+    size: 54mm 85.6mm;
+    margin: 0;
+  }
+
+  body.printing-id > #root {
+    display: none !important;
+  }
+
+  body.printing-id {
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+  }
+
+  .print-id-sheet {
+    display: block;
+  }
+
+  .print-id-face {
+    page: rh-sti-id-card;
+    width: 54mm;
+    height: 85.6mm;
+    overflow: hidden;
+    break-inside: avoid;
+    /* The header band and the tinted panels are the design, not decoration: without this the
+       printer drops the background and the card prints with white text on white paper. */
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .print-id-face-break {
+    break-after: page;
+    page-break-after: always;
+  }
+
+  /* A break after the last face is a blank third page, which is a wasted card. */
+  .print-id-face:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+}
+
+@media screen {
+  /* The sheet is a second copy of the card, made for the printer. On screen the preview is enough. */
+  .print-id-sheet {
+    display: none;
+  }
+}
+
+/*
+ * Printing a gate log (Campus monitoring, and a student's own Campus log).
+ *
+ * The same contract as the block above, against `features/campus/gate-log.ts`: the tokens are exported
+ * there and asserted against this file in a test, because the failure mode of a mismatch is not an ugly
+ * page - it is the office printing the whole monitoring dashboard, search boxes and tab bar included,
+ * and handing it to a parent as a record of their child's movements.
+ *
+ * Nothing here is scoped to an administrator's screen, and that is the point: the desk's sheet and the
+ * learner's are one document about the same taps, so they take the same paper.
+ *
+ * What differs from the card is the paper. A card is one fixed rectangle that must not reflow, so its
+ * face is given millimetre geometry and `break-inside: avoid`. A log is a document that is allowed to be
+ * long: one sheet per subject, A4, and a person with ninety passages simply runs onto a second page with
+ * the column headings repeated above them, which is what `display: table-header-group` buys.
+ */
+@media print {
+  /* A4 upright, with the margins an office writes a date in. */
+  @page rh-sti-gate-log {
+    size: A4 portrait;
+    margin: 14mm 12mm 16mm;
+  }
+
+  body.printing-gate-log > #root {
+    display: none !important;
+  }
+
+  body.printing-gate-log {
+    margin: 0;
+    padding: 0;
+    background: #ffffff;
+  }
+
+  .print-gate-log-sheet {
+    display: block;
+    color: var(--color-ink);
+  }
+
+  .print-gate-log-page {
+    page: rh-sti-gate-log;
+    /* Deliberately not `avoid`: a sheet that cannot fit is a sheet the browser would otherwise clip,
+       and a clipped log is a document that says a student left the campus at a time it never recorded. */
+    break-inside: auto;
+    /* The navy rule under the school's name and the red refusals are content on a page someone may
+       photocopy in greyscale, and a printer that dropped backgrounds would drop the heading too. */
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  .print-gate-log-page-break {
+    break-after: page;
+    page-break-after: always;
+  }
+
+  /* A break after the last subject is a blank sheet at the back of the stack. */
+  .print-gate-log-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  .print-gate-log-rows {
+    width: 100%;
+    /* Fixed, not auto: the outcome column carries the server's refusal sentences, and a table that
+       sizes itself around them moves the time column on every sheet in the same stack. */
+    table-layout: fixed;
+    border-collapse: collapse;
+  }
+
+  .print-gate-log-rows thead {
+    display: table-header-group;
+  }
+
+  /* A passage split across two sheets is a tap whose door is on one page and whose time is on the next. */
+  .print-gate-log-rows tr {
+    break-inside: avoid;
+  }
+}
+
+@media screen {
+  /* The list on the tab is what the office reads; the sheet exists only to be printed. */
+  .print-gate-log-sheet {
+    display: none;
+  }
+}

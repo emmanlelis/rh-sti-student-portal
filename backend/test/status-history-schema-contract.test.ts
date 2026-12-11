@@ -42,12 +42,19 @@ function allowedValuesFor(constraintName: string): string[] {
 }
 
 describe('application_status_history matches the shared contract', () => {
-  it('gives both status columns the full application vocabulary', () => {
+  it('gives both status columns the application vocabulary as it stood in Phase 3', () => {
+    // The twelve as `20261105000001_status_history.ts` wrote them, read off the prefix of the
+    // shared list. `cancelled` belongs to the widening migration, and
+    // `cancelled-status-schema-contract.test.ts` is where the full-vocabulary side of this
+    // contract is checked; editing this file's SQL text to chase the shared list would rewrite
+    // an applied migration's promise instead of adding a new one.
     for (const constraint of [
       'application_status_history_from_status_valid',
       'application_status_history_to_status_valid',
     ]) {
-      expect(allowedValuesFor(constraint), constraint).toEqual([...APPLICATION_STATUSES]);
+      expect(allowedValuesFor(constraint), constraint).toEqual([
+        ...APPLICATION_STATUSES.slice(0, 12),
+      ]);
     }
   });
 

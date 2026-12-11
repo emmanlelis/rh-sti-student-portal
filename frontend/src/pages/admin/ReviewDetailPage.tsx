@@ -15,15 +15,23 @@ import { ReviewVerdicts } from '../../components/applications/ReviewVerdicts';
 import { StatusTimeline } from '../../components/applications/StatusTimeline';
 import { EmptyPanel, ErrorPanel, LoadingPanel } from '../../components/ui/feedback';
 import { StatusBadge } from '../../components/ui/StatusBadge';
+import { VerifiedMark } from '../../components/ui/VerifiedMark';
+import { formatEmergencyContact } from '../../features/applications/emergency-contact-form';
 import { useApplicationDetail } from '../../features/applications/use-application';
 import {
   DECISION_CONTROLS,
   REVIEW_ITEMS,
+  approvalBlocker,
   describePath,
   type DecisionControl,
 } from '../../features/review/decision-controls';
 import { useDecision } from '../../features/review/use-review';
-import { applicationTone, formatDateTime, formatStatusLabel } from '../../lib/status-presentation';
+import {
+  applicationTone,
+  formatDateTime,
+  formatStatusLabel,
+  isVerifiedAccount,
+} from '../../lib/status-presentation';
 
 /**
  * One application, judged.
@@ -58,11 +66,18 @@ export function ReviewDetailPage(): ReactNode {
   if (!application) return <EmptyPanel>That application id returned nothing.</EmptyPanel>;
 
   const inQueue = application.status === 'submitted' || application.status === 'under_review';
+  // Read from the account on every fetch of this row, so a number the student corrected after
+  // submitting is the number an administrator sees - and the empty string it gives back for an
+  // account that never named anybody is printed as a warning, not as a dash.
+  const savedContactText = formatEmergencyContact(application.emergencyContact);
   const current: Record<ReviewItemKey, ReviewStatus> = verdicts ?? {
     info: application.review.info,
     photo: application.review.photo,
     signature: application.review.signature,
   };
+  // Null only when the three verdicts above all say Approved, which is the one state an approval is
+  // allowed to be sent from. It is read from `current`, so it moves with every dropdown on the page.
+  const approveBlocker = approvalBlocker(current);
 
   function choose(key: ReviewItemKey, status: ReviewStatus): void {
     setVerdicts({ ...current, [key]: status });
@@ -92,10 +107,11 @@ export function ReviewDetailPage(): ReactNode {
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <Link to="/admin/review" className="text-sm text-brand-700 hover:underline">
-            &larr; Review queue
+            &larr; ID applications
           </Link>
-          <h1 className="mt-1 text-xl font-semibold tracking-tight text-ink sm:text-2xl">
+          <h1 className="mt-1 flex items-center gap-2 text-xl font-semibold tracking-tight text-ink sm:text-2xl">
             {application.information.fullName}
+            {isVerifiedAccount(application.accountStatus) ? <VerifiedMark /> : null}
           </h1>
           <p className="mt-1 text-sm text-ink-muted">
             {application.applicationNumber} &middot; {application.type} application
@@ -104,11 +120,19 @@ export function ReviewDetailPage(): ReactNode {
               : ''}
           </p>
         </div>
-        <StatusBadge
-          tone={applicationTone(application.status)}
-          label={formatStatusLabel(application.status)}
-          srPrefix="Status"
-        />
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <StatusBadge
+            tone={applicationTone(application.status)}
+            label={formatStatusLabel(application.status)}
+            srPrefix="Status"
+          />
+          {/* The same stamp the queue row carries, so a reviewer who arrived from a bookmark, or from
+              the print desk, learns here that the absence of a check mark beside this name is by
+              design: the walk-in at the counter has no login to have been verified. */}
+          {application.source === 'office' ? (
+            <StatusBadge tone="info" label="Filed by office" srPrefix="Filed by" />
+          ) : null}
+        </div>
       </header>
 
       <div className="grid gap-5 lg:grid-cols-2">
@@ -121,6 +145,11 @@ export function ReviewDetailPage(): ReactNode {
           </h2>
           <DocumentImage document={application.documents.photo} kind="photo" />
           <DocumentImage document={application.documents.signature} kind="signature" />
+          {/* The evidence a replacement is decided on, shown on the replacement requests only -
+              the empty case is an answer for the reviewer, not a gap in the screen. */}
+          {application.type === 'replacement' ? (
+            <DocumentImage document={application.documents.affidavit} kind="affidavit" />
+          ) : null}
         </section>
 
         <section
@@ -133,12 +162,26 @@ export function ReviewDetailPage(): ReactNode {
           <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
             <Field label="Full name" value={application.information.fullName} />
             <Field label="Student number" value={application.information.studentNumber} />
-            <Field label="Course" value={application.information.course} />
-            <Field label="Year level" value={application.information.yearLevel} />
+            <Field label="Grade" value={application.information.grade} />
+            <Field label="Section" value={application.information.section} />
+            <Field label="Tracks" value={application.information.track} />
+            <Field label="Cluster" value={application.information.cluster} />
             <Field label="Address" value={application.information.address} />
             <Field label="Contact number" value={application.information.contactNumber} />
-            <Field label="School email" value={application.information.schoolEmail} />
           </dl>
+
+          {/*
+            Outside the list above on purpose. "As filed" is what this request wrote down and froze;
+            this is the account's live value - whom the office rings - which a student may have
+            corrected after submitting and may correct again tomorrow. Read inside the snapshot it
+            would be mistaken for an answer given on this form.
+          */}
+          <div className="flex flex-col gap-1">
+            <p className="text-xs text-ink-muted">Emergency contact on the account now</p>
+            <p className={`text-sm ${savedContactText.length > 0 ? 'text-ink' : 'text-warning'}`}>
+              {savedContactText.length > 0 ? savedContactText : 'Nothing on file'}
+            </p>
+          </div>
 
           {!application.readiness.canSubmit ? (
             <p className="rounded-md bg-amber-50 p-2 text-xs text-warning">
@@ -219,6 +262,10 @@ export function ReviewDetailPage(): ReactNode {
               // the student nothing was approved without saying which part to redo.
               const missingRejectedPart =
                 control.needsRejectedPart && rejectedItems(current).length === 0;
+              // Approve alone is gated on the verdicts. A refusal and a send-back are legitimate
+              // answers to a request whose parts the reviewer has not finished judging; an approval
+              // is a statement that all three passed, so it waits until that is what the page says.
+              const waitingOnParts = control.decision === 'approve' ? approveBlocker : null;
               const preview = describePath(control.decision, application.status);
 
               return (
@@ -226,7 +273,11 @@ export function ReviewDetailPage(): ReactNode {
                   <button
                     type="button"
                     disabled={
-                      decision.isPending || missingReason || missingRejectedPart || preview === null
+                      decision.isPending ||
+                      missingReason ||
+                      missingRejectedPart ||
+                      waitingOnParts !== null ||
+                      preview === null
                     }
                     onClick={() => act(control)}
                     className={`rounded-md px-4 py-2 text-sm font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
@@ -244,7 +295,7 @@ export function ReviewDetailPage(): ReactNode {
                       ? 'Write the remark first.'
                       : missingRejectedPart
                         ? 'Mark at least one part rejected.'
-                        : (preview ?? 'Not possible from this status.')}
+                        : (waitingOnParts ?? preview ?? 'Not possible from this status.')}
                   </p>
                 </div>
               );
@@ -252,7 +303,8 @@ export function ReviewDetailPage(): ReactNode {
           </div>
 
           <p className="text-xs text-ink-muted">
-            Approving judges every part approved. A part marked rejected belongs in a request for
+            Approving judges every part approved, so the button stays greyed out until the three
+            verdicts above all say Approved. A part marked rejected belongs in a request for
             corrections, and the API refuses the contradiction.
           </p>
         </section>
@@ -281,7 +333,7 @@ export function ReviewDetailPage(): ReactNode {
 function BackToQueue(): ReactNode {
   return (
     <Link to="/admin/review" className="text-sm font-medium text-brand-700 hover:underline">
-      &larr; Back to the review queue
+      &larr; Back to ID applications
     </Link>
   );
 }

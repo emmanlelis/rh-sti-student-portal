@@ -19,6 +19,9 @@ export function useApplicationDetail(applicationId: string | undefined) {
     queryFn: () =>
       apiGet<{ application: WireApplicationDetail }>(`/api/v1/applications/${applicationId}`),
     enabled: applicationId !== undefined,
+    // Every status after `submitted` is written by somebody else, and a status screen is the
+    // one place where "my tab is showing last week's verdict" cannot be explained away.
+    refetchInterval: 20_000,
   });
 }
 
@@ -27,6 +30,9 @@ export function useMyApplication() {
   const list = useQuery({
     queryKey: ['my-applications'],
     queryFn: () => apiGet<WireApplicationList>('/api/v1/applications?perPage=1'),
+    // This is what notices that a replacement application has appeared without the student
+    // having asked for one, and it feeds the id the detail query above is already polling.
+    refetchInterval: 20_000,
   });
 
   const newest: WireApplication | undefined = list.data?.items[0];

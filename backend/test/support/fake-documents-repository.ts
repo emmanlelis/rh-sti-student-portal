@@ -4,6 +4,7 @@ import type {
   DocumentRow,
   DocumentsRepository,
   NewDocumentInput,
+  ReplaceOutcome,
 } from '../../src/modules/documents/repository.js';
 
 /**
@@ -14,12 +15,19 @@ import type {
  * (application, type). That last rule is the partial unique index in the migration, so
  * {@link loseInsertRace} reproduces the concurrent-upload loss with the same PostgreSQL
  * 23505 error shape the real repository surfaces.
+ *
+ * The locked window checks live in the real transaction, over rows this fake does not hold, so
+ * {@link outcomeOverride} lets a test hand back the answer that transaction would have given -
+ * which is the only way to prove what the service then does with it.
  */
 export class FakeDocumentsRepository implements DocumentsRepository {
   readonly rows: DocumentRow[] = [];
 
   /** Test hook: pretend another upload committed between the lock and the insert. */
   loseInsertRace = false;
+
+  /** Test hook: the locked read of the application answers this instead of replacing. */
+  outcomeOverride: 'application_not_found' | 'not_editable' | null = null;
 
   private currentOf(applicationId: string, documentType: DocumentType): DocumentRow | undefined {
     return this.rows.find(
@@ -45,10 +53,17 @@ export class FakeDocumentsRepository implements DocumentsRepository {
       .sort((a, b) => (a.documentType < b.documentType ? -1 : 1));
   }
 
-  async replaceCurrent(input: NewDocumentInput): Promise<{
-    readonly document: DocumentRow;
-    readonly superseded: DocumentRow | null;
-  }> {
+  async replaceCurrent(input: NewDocumentInput): Promise<ReplaceOutcome> {
+    if (this.outcomeOverride === 'application_not_found') {
+      return { kind: 'application_not_found' } satisfies ReplaceOutcome;
+    }
+    // The window the real transaction refuses is the student's, so the fake refuses it the same way:
+    // an office write is the one upload that is supposed to land on a closed application, and a fake
+    // that refused it would hide exactly the difference the two entry points are built around.
+    if (this.outcomeOverride === 'not_editable' && !input.byOffice) {
+      return { kind: 'not_editable' } satisfies ReplaceOutcome;
+    }
+
     const previous = this.currentOf(input.applicationId, input.documentType);
 
     if (this.loseInsertRace) {
@@ -81,7 +96,7 @@ export class FakeDocumentsRepository implements DocumentsRepository {
     };
 
     this.rows.push(document);
-    return { document, superseded };
+    return { kind: 'replaced', document, superseded };
   }
 }
 

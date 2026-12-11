@@ -6,11 +6,13 @@ import { jpegBuffer, pngBuffer } from '../test/support/image-fixtures.js';
 import { testKnex } from './support/db.js';
 import {
   API,
+  fetchBytes,
   makeLiveApp,
   openDraft,
   registerStudent,
   seedAdmin,
   upload,
+  verifyStudent,
   type RegisteredStudent,
 } from './support/live-app.js';
 
@@ -35,8 +37,18 @@ beforeAll(() => {
 
 type Draft = { id: string; applicationNumber: string };
 
-/** The state a decision starts from, reached through the API: a submitted application. */
+/**
+ * The state a decision starts from, reached through the API: a submitted application.
+ *
+ * Submitting is no longer something a student may do on their own - the account has to be verified
+ * first - so this helper brings the student to the office before it brings the application to the
+ * queue. The administrator it seeds is its own: a caller that goes on to decide the application
+ * uses the one it seeded itself, and the queue records whoever pressed each button.
+ */
 async function submitApplication(student: RegisteredStudent): Promise<Draft> {
+  const office = await seedAdmin(app);
+  await verifyStudent(app, office.token, student.studentId);
+
   const draft = await openDraft(app, student.token);
   await upload(app, student.token, draft.id, 'photo', jpegBuffer(220, 280));
   await upload(app, student.token, draft.id, 'signature', pngBuffer(260, 90));
@@ -438,7 +450,9 @@ describe('the queue', () => {
     expect(first).toMatchObject({
       applicationNumber: juansDraft.applicationNumber,
       studentNumber: '2026-08001',
-      accountStatus: 'pending',
+      // Not the account a student signs up with: a submitted row in this queue is proof the office
+      // has already judged the account, because that verdict is what the submit refuses to work without.
+      accountStatus: 'verified',
       fullName: 'Juan Dela Cruz',
       status: 'submitted',
       review: { photo: 'pending', signature: 'pending', info: 'pending', reason: null },
@@ -452,6 +466,64 @@ describe('the queue', () => {
     expect(await testKnex('id_applications').where({ status: 'draft' }).select('id')).toHaveLength(
       1,
     );
+  });
+
+  it('wears the picture the student chose, on a path the office can walk', async () => {
+    const withAPicture = await registerStudent(app, {
+      seed: 61,
+      studentNumber: '2026-08011',
+      firstName: 'Lorna',
+      lastName: 'Magsaysay',
+    });
+    const withoutOne = await registerStudent(app, { seed: 62, studentNumber: '2026-08012' });
+    const admin = await seedAdmin(app);
+
+    const bytes = jpegBuffer(160, 213);
+    const uploaded = await request(app)
+      .post(`${API}/students/${withAPicture.studentId}/profile-photo`)
+      .set('Authorization', `Bearer ${withAPicture.token}`)
+      .attach('file', bytes, { filename: 'me.jpg', contentType: 'application/octet-stream' });
+    expect(uploaded.status).toBe(200);
+
+    const pictured = await submitApplication(withAPicture);
+    const bare = await submitApplication(withoutOne);
+
+    const response = await queue(admin.token);
+    const rows = response.body.items as {
+      applicationId: string;
+      profilePhoto: { contentPath: string; mimeType: string; updatedAt: string } | null;
+    }[];
+
+    const row = rows.find((item) => item.applicationId === pictured.id);
+    expect(row?.profilePhoto).toMatchObject({
+      mimeType: 'image/jpeg',
+      contentPath: `${API}/students/${withAPicture.studentId}/profile-photo/content`,
+    });
+    // The date arrives as a real `timestamptz`, and the row's answer is the instant the student
+    // uploaded, not the moment the office looked: a value built from a `Date` the driver never
+    // filled would surface here as an invalid date rather than a wrong one.
+    expect(new Date(String(row?.profilePhoto?.updatedAt)).getTime()).toBe(
+      new Date(uploaded.body.profilePhoto.updatedAt).getTime(),
+    );
+
+    // The whole body, not only the row that carries a picture: a storage key is a filename inside
+    // the uploads directory, and the queue read has never said one.
+    const wire = JSON.stringify(response.body);
+    expect(wire).not.toContain('profile-photos/');
+    expect(wire).not.toContain('profile_photo_key');
+
+    // The path is the point of the field, so it is asked for: an administrator's session is the one
+    // holding this queue, and a picture that only the student could load is a broken image at the desk.
+    const content = await fetchBytes(app, String(row?.profilePhoto?.contentPath), admin.token);
+    expect(content.status).toBe(200);
+    expect(content.body).toEqual(bytes);
+    expect(content.headers['cache-control']).toBe('private, no-store');
+
+    // The student who never chose a picture is still work, and answers with the field present and
+    // null rather than missing it - the row renders initials, and a missing field renders nothing.
+    const bareRow = rows.find((item) => item.applicationId === bare.id);
+    expect(bareRow).toBeDefined();
+    expect(bareRow?.profilePhoto).toBeNull();
   });
 
   it('answers a filter the queue cannot hold', async () => {

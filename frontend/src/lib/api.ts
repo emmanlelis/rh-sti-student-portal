@@ -73,7 +73,7 @@ export function setTokenRejectedHandler(handler: () => Promise<boolean>): void {
 }
 
 type RequestOptions = {
-  readonly method?: 'GET' | 'POST' | 'PATCH';
+  readonly method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   readonly body?: unknown;
   /**
    * The auth endpoints are called with no bearer header and no recovery, because the request
@@ -178,6 +178,21 @@ export function apiPost<T>(
  */
 export function apiPatch<T>(path: string, body: unknown): Promise<T> {
   return requestJson<T>(path, { method: 'PATCH', body });
+}
+
+/**
+ * A removal the server may refuse.
+ *
+ * DELETE because the route means the word: whatever it takes is not put back by the same call. What
+ * comes back on success depends on whether anything is left to read. A route that leaves the row
+ * hidden - a withdrawn account, an application the office can still restore - answers 204 with no
+ * body, and `requestJson` resolves undefined, so the caller learns the outcome from the list it
+ * re-reads. A route that leaves nothing answers with a receipt of what went, because there is no
+ * list left to check against. 404 when there is nothing to remove, and 409 naming what holds the
+ * row in place or states that it is already in the state asked for.
+ */
+export function apiDelete<T = void>(path: string): Promise<T> {
+  return requestJson<T>(path, { method: 'DELETE' });
 }
 
 /** A response as XMLHttpRequest handed it: a status and a body that is still text. */

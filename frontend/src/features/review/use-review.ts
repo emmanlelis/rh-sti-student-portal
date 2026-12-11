@@ -7,15 +7,16 @@ import type { DecisionRequest, WireQueue } from './types';
 
 export type QueueFilter = {
   readonly page: number;
-  readonly status?: string;
+  /** Which door the request came through. Omitted means the reviewer asked for both. */
+  readonly source?: string;
 };
 
 export function useReviewQueue(filter: QueueFilter) {
   const params = new URLSearchParams({ page: String(filter.page), perPage: '20' });
-  if (filter.status) params.set('status', filter.status);
+  if (filter.source) params.set('source', filter.source);
 
   return useQuery({
-    queryKey: ['review-queue', filter.page, filter.status ?? 'any'],
+    queryKey: ['review-queue', filter.page, filter.source ?? 'any'],
     queryFn: () => apiGet<WireQueue>(`/api/v1/review/queue?${params.toString()}`),
     // A queue is a shared worklist. Two administrators looking at it should not each stare at
     // their own stale copy of the same row for half a minute.

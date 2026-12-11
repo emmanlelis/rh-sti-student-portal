@@ -1,18 +1,33 @@
-import { APPLICATION_TEXT_LIMITS } from '@rh-sti/shared';
+import { readFileSync } from 'node:fs';
+
+import {
+  ACADEMIC_CLUSTERS,
+  APPLICATION_TEXT_LIMITS,
+  GRADES,
+  STUDENT_ACCOUNT_STATUSES,
+  TECHPRO_CLUSTERS,
+  TRACKS,
+} from '@rh-sti/shared';
 import { describe, expect, it } from 'vitest';
 
 import type { WireApplicationInformation } from './types';
 import {
   FIELD_LABELS,
   MISSING_ITEM_SECTION,
+  accountStartNotice,
+  accountSubmitNotice,
   buildInformationPatch,
   emptyInformation,
   informationFromApplication,
+  isChoiceField,
   issuesFromServer,
   normalizeInformation,
+  optionsFor,
   readinessFor,
   submitGate,
+  validateDraft,
   validateInformation,
+  withChoice,
   type InformationValues,
 } from './application-form-model';
 
@@ -25,11 +40,12 @@ import {
  */
 
 const COMPLETE: InformationValues = {
-  course: 'BS Computer Engineering',
-  yearLevel: '3',
+  grade: '12',
+  section: 'Sto. Domingo',
+  track: 'Academic Track',
+  cluster: 'Business and Entrepreneurship',
   address: 'Purok 4, Brgy. San Roque',
   contactNumber: '+63 917 555 0123',
-  schoolEmail: 'student@rh-sti.edu.ph',
 };
 
 const IDENTITY = { fullName: 'Juan Dela Cruz', studentNumber: '2026-00001' };
@@ -42,27 +58,27 @@ function information(
   return {
     fullName: 'Juan Dela Cruz',
     studentNumber: '2026-00001',
-    course: null,
-    yearLevel: null,
+    grade: null,
+    section: null,
+    track: null,
+    cluster: null,
     address: null,
     contactNumber: null,
-    schoolEmail: null,
     ...overrides,
   };
 }
 
 describe('values taken from a saved application', () => {
-  it('reads the five editable fields and nothing else', () => {
-    const values = informationFromApplication(
-      information({ course: 'BSIT', schoolEmail: 'a@b.com' }),
-    );
+  it('reads the editable fields and nothing else', () => {
+    const values = informationFromApplication(information({ grade: '11' }));
 
     expect(values).toEqual({
-      course: 'BSIT',
-      yearLevel: '',
+      grade: '11',
+      section: '',
+      track: '',
+      cluster: '',
       address: '',
       contactNumber: '',
-      schoolEmail: 'a@b.com',
     });
     // The identity is displayed, never typed: no name and no student number in the form state.
     expect(values).not.toHaveProperty('fullName');
@@ -71,12 +87,77 @@ describe('values taken from a saved application', () => {
 
   it('starts empty rather than undefined, so a controlled input always has a value', () => {
     expect(emptyInformation()).toEqual({
-      course: '',
-      yearLevel: '',
+      grade: '',
+      section: '',
+      track: '',
+      cluster: '',
       address: '',
       contactNumber: '',
-      schoolEmail: '',
     });
+  });
+});
+
+/**
+ * The three chosen boxes.
+ *
+ * Grade, tracks and cluster are the school's own lists rather than free text, which moves two
+ * questions onto the form that it used not to have to answer: what a box may offer, and what
+ * happens to the answer of the box below it when the one above changes.
+ */
+describe('the chosen fields', () => {
+  it('offers the school lists and types the three as choices', () => {
+    expect(optionsFor('grade', COMPLETE)).toEqual(GRADES);
+    expect(optionsFor('track', COMPLETE)).toEqual(TRACKS);
+    expect(optionsFor('address', COMPLETE)).toBeNull();
+    expect(isChoiceField('grade')).toBe(true);
+    expect(isChoiceField('track')).toBe(true);
+    expect(isChoiceField('cluster')).toBe(true);
+    expect(isChoiceField('address')).toBe(false);
+    expect(isChoiceField('contactNumber')).toBe(false);
+  });
+
+  it('offers only the clusters of the track that was chosen', () => {
+    expect(optionsFor('cluster', COMPLETE)).toEqual(ACADEMIC_CLUSTERS);
+    expect(optionsFor('cluster', { ...COMPLETE, track: 'TechPro Track' })).toEqual(
+      TECHPRO_CLUSTERS,
+    );
+    // Nothing honest to offer before a track is picked - which is why the box is shut, not full.
+    expect(optionsFor('cluster', { ...COMPLETE, track: '' })).toEqual([]);
+  });
+
+  it('refuses an answer that is not on the list', () => {
+    expect(validateInformation({ ...COMPLETE, grade: 'Grade 10' }).grade).toBe('Choose 11 or 12.');
+    expect(validateInformation({ ...COMPLETE, track: 'Academic' }).track).toBeDefined();
+  });
+
+  it('refuses a cluster that belongs to the other track', () => {
+    expect(validateInformation({ ...COMPLETE, cluster: 'Maritime' }).cluster).toBe(
+      'Choose a cluster that belongs to the track.',
+    );
+    expect(validateInformation({ ...COMPLETE, cluster: 'Maritime' }).track).toBeUndefined();
+  });
+
+  it('clears the cluster the moment the track changes', () => {
+    // A cluster is a division of a track, so the one already typed stops describing the student the
+    // second the track moves - and leaving it in place would ask them to notice that themselves.
+    const switched = withChoice(COMPLETE, 'track', 'TechPro Track');
+
+    expect(switched.track).toBe('TechPro Track');
+    expect(switched.cluster).toBe('');
+    expect(withChoice(COMPLETE, 'grade', '11')).toEqual({ ...COMPLETE, grade: '11' });
+    expect(switched.address).toBe(COMPLETE.address);
+  });
+
+  it('refuses a wrong choice in a draft, but never a blank one', () => {
+    // A draft may be unfinished, so a cleared grade costs nothing. An answer the API would reject
+    // is still worth saying before the save rather than after it.
+    expect(validateDraft({ ...COMPLETE, grade: '', cluster: '' })).toEqual({});
+    expect(validateDraft({ ...COMPLETE, grade: 'Grade 10' })).toEqual({
+      grade: 'Choose 11 or 12.',
+    });
+    expect(Object.keys(validateDraft({ ...COMPLETE, track: 'TechPro Track' }))).toEqual([
+      'cluster',
+    ]);
   });
 });
 
@@ -97,8 +178,6 @@ describe('validation of typed information', () => {
   it('accepts a value at exactly the shared limit and refuses one character more', () => {
     const atLimit: InformationValues = {
       ...COMPLETE,
-      course: 'x'.repeat(APPLICATION_TEXT_LIMITS.course),
-      yearLevel: 'y'.repeat(APPLICATION_TEXT_LIMITS.yearLevel),
       address: 'z'.repeat(APPLICATION_TEXT_LIMITS.address),
     };
     expect(validateInformation(atLimit)).toEqual({});
@@ -118,27 +197,21 @@ describe('validation of typed information', () => {
     ).toBeDefined();
   });
 
-  it('never vetoes an email the API would take', () => {
-    for (const value of ['student@rh-sti.edu.ph', 'a.b+c@sub.example.org', 'A@B.COM']) {
-      expect(validateInformation({ ...COMPLETE, schoolEmail: value }), value).toEqual({});
-    }
-    expect(validateInformation({ ...COMPLETE, schoolEmail: 'a@b' }).schoolEmail).toBeDefined();
-    expect(
-      validateInformation({ ...COMPLETE, schoolEmail: 'student at rh sti' }).schoolEmail,
-    ).toBeDefined();
-  });
-
   it('leaves what the student typed untouched, so a failed submit preserves the input', () => {
     const typed: InformationValues = {
       ...COMPLETE,
-      course: '  BSIT  ',
-      schoolEmail: 'not an email',
+      address: '  Purok 4, Brgy. San Roque  ',
+      contactNumber: 'not a phone',
     };
     const errors = validateInformation(typed);
 
-    expect(typed).toEqual({ ...COMPLETE, course: '  BSIT  ', schoolEmail: 'not an email' });
-    expect(errors.schoolEmail).toBeDefined();
-    expect(normalizeInformation(typed).course).toBe('BSIT');
+    expect(typed).toEqual({
+      ...COMPLETE,
+      address: '  Purok 4, Brgy. San Roque  ',
+      contactNumber: 'not a phone',
+    });
+    expect(errors.contactNumber).toBeDefined();
+    expect(normalizeInformation(typed).address).toBe('Purok 4, Brgy. San Roque');
   });
 });
 
@@ -146,13 +219,13 @@ describe('the patch sent to the API', () => {
   it('is null when nothing was edited, because an empty PATCH is refused', () => {
     expect(buildInformationPatch(COMPLETE, COMPLETE)).toBeNull();
     expect(
-      buildInformationPatch({ ...COMPLETE, course: '  BS Computer Engineering ' }, COMPLETE),
+      buildInformationPatch({ ...COMPLETE, address: '  Purok 4, Brgy. San Roque  ' }, COMPLETE),
     ).toBeNull();
   });
 
   it('carries only the fields that changed', () => {
-    expect(buildInformationPatch({ ...COMPLETE, yearLevel: '4' }, COMPLETE)).toEqual({
-      yearLevel: '4',
+    expect(buildInformationPatch({ ...COMPLETE, grade: '11' }, COMPLETE)).toEqual({
+      grade: '11',
     });
   });
 
@@ -202,13 +275,13 @@ describe('completeness', () => {
 describe('failures reported by the API', () => {
   it('keys field problems to the box they belong to, keeping the server sentence', () => {
     const { fields, sections } = issuesFromServer([
-      { path: 'schoolEmail', message: 'Enter a valid school email address.' },
-      { path: 'course', message: 'Too long.' },
+      { path: 'contactNumber', message: 'Enter a valid mobile number.' },
+      { path: 'grade', message: 'Choose 11 or 12.' },
     ]);
 
     expect(fields).toEqual({
-      schoolEmail: 'Enter a valid school email address.',
-      course: 'Too long.',
+      contactNumber: 'Enter a valid mobile number.',
+      grade: 'Choose 11 or 12.',
     });
     expect(sections).toEqual([]);
   });
@@ -220,7 +293,7 @@ describe('failures reported by the API', () => {
       { path: 'photo', message: 'Upload your ID photograph.' },
       {
         path: 'information',
-        message: 'Complete the course, year level, address, contact number and email.',
+        message: 'Complete the grade, track, cluster, address and contact number.',
       },
     ]);
 
@@ -244,6 +317,7 @@ describe('the submit control', () => {
   it('refuses before the student confirms, in words', () => {
     expect(
       submitGate({
+        accountStatus: 'verified',
         hasFieldErrors: false,
         readiness: ready,
         confirmed: false,
@@ -256,6 +330,7 @@ describe('the submit control', () => {
   it('refuses while a submission is in flight, which is the accidental double-click', () => {
     expect(
       submitGate({
+        accountStatus: 'verified',
         hasFieldErrors: false,
         readiness: ready,
         confirmed: true,
@@ -268,6 +343,7 @@ describe('the submit control', () => {
   it('refuses again once the application has been submitted', () => {
     expect(
       submitGate({
+        accountStatus: 'verified',
         hasFieldErrors: false,
         readiness: ready,
         confirmed: true,
@@ -279,6 +355,7 @@ describe('the submit control', () => {
 
   it('refuses when a field is wrong, and says nothing when a part of the application is missing', () => {
     const withError = submitGate({
+      accountStatus: 'verified',
       hasFieldErrors: true,
       readiness: ready,
       confirmed: true,
@@ -289,6 +366,7 @@ describe('the submit control', () => {
     expect(withError.blocked).toBe('Correct the fields marked above.');
 
     const incomplete = submitGate({
+      accountStatus: 'verified',
       hasFieldErrors: false,
       readiness: readinessFor(COMPLETE, { hasPhotograph: true, hasSignature: false }, IDENTITY),
       confirmed: true,
@@ -300,9 +378,10 @@ describe('the submit control', () => {
     expect(incomplete.blocked).toBeNull();
   });
 
-  it('allows exactly one submission: complete, confirmed, nothing in flight, not yet sent', () => {
+  it('allows exactly one submission: verified, complete, confirmed, nothing in flight, not yet sent', () => {
     expect(
       submitGate({
+        accountStatus: 'verified',
         hasFieldErrors: false,
         readiness: ready,
         confirmed: true,
@@ -310,5 +389,128 @@ describe('the submit control', () => {
         submitted: false,
       }),
     ).toEqual({ allowed: true, blocked: null });
+  });
+
+  it('holds the button shut for every account status but a verified one', () => {
+    for (const accountStatus of STUDENT_ACCOUNT_STATUSES) {
+      const gate = submitGate({
+        accountStatus,
+        hasFieldErrors: false,
+        readiness: ready,
+        confirmed: true,
+        pending: false,
+        submitted: false,
+      });
+
+      expect(gate.allowed).toBe(accountStatus === 'verified');
+      if (accountStatus !== 'verified') {
+        // Unlike a missing photograph, this refusal has to be said out loud: there is nothing on
+        // the form the student can do about it.
+        expect(gate.blocked).toMatch(/verify|accept/i);
+      }
+    }
+  });
+
+  it('says the account before it says anything about the form', () => {
+    // A student who is both unverified and incomplete has one problem, not two: telling them to
+    // upload a photograph they cannot submit would send them to the wrong desk.
+    const unverifiedAndBroken = submitGate({
+      accountStatus: 'pending',
+      hasFieldErrors: true,
+      readiness: readinessFor(COMPLETE, { hasPhotograph: false, hasSignature: false }, IDENTITY),
+      confirmed: false,
+      pending: false,
+      submitted: false,
+    });
+
+    expect(unverifiedAndBroken.blocked).toBe(accountSubmitNotice('pending'));
+  });
+
+  it('names the two verdicts apart, because what the student does next differs', () => {
+    expect(accountSubmitNotice('pending')).toMatch('An administrator still needs to verify');
+    expect(accountSubmitNotice('disabled')).toBe(accountSubmitNotice('pending'));
+    expect(accountSubmitNotice('rejected')).toBe(
+      'Your account was not accepted, so you cannot submit an application.',
+    );
+    expect(accountSubmitNotice('verified')).toBeNull();
+  });
+
+  it('opens the button the moment the verdict changes, on the same form', () => {
+    const waiting = submitGate({
+      accountStatus: 'pending',
+      hasFieldErrors: false,
+      readiness: ready,
+      confirmed: true,
+      pending: false,
+      submitted: false,
+    });
+    const accepted = submitGate({
+      accountStatus: 'verified',
+      hasFieldErrors: false,
+      readiness: ready,
+      confirmed: true,
+      pending: false,
+      submitted: false,
+    });
+
+    expect(waiting.allowed).toBe(false);
+    expect(accepted).toEqual({ allowed: true, blocked: null });
+  });
+
+  it('treats a missing account row as not verified, which is what the API does', () => {
+    expect(
+      submitGate({
+        accountStatus: null,
+        hasFieldErrors: false,
+        readiness: ready,
+        confirmed: true,
+        pending: false,
+        submitted: false,
+      }).allowed,
+    ).toBe(false);
+  });
+});
+
+/**
+ * The same verdict at the other end of the flow: the button that brings a draft into existence.
+ *
+ * Submit was gated on 2026-11-14; the start button beside an empty account was not, so a student who
+ * had never been verified could still create an application and only meet the refusal at the last
+ * step. These cases hold the corrected rule, and - because this suite has no DOM - read the page as
+ * text to prove it is the polled status that drives the control rather than a second local guess.
+ */
+const STUDENT_PAGE_SOURCE = readFileSync(
+  new URL('../../pages/StudentApplicationPage.tsx', import.meta.url),
+  'utf8',
+);
+
+describe('starting an application with an account that has not been accepted', () => {
+  it('opens for a verified account and names the two verdicts apart', () => {
+    expect(accountStartNotice('verified')).toBeNull();
+    expect(accountStartNotice('rejected')).toBe(
+      'Your account was not accepted, so you cannot start an application.',
+    );
+    expect(
+      STUDENT_ACCOUNT_STATUSES.filter((status) => accountStartNotice(status) !== null),
+    ).toEqual(['pending', 'rejected', 'disabled']);
+  });
+
+  it('treats a missing account row as not verified, which is what the API does', () => {
+    expect(accountStartNotice(null)).toBe(accountStartNotice('pending'));
+  });
+
+  it('disables the start button from the account status the page already polls', () => {
+    const startButton =
+      STUDENT_PAGE_SOURCE.match(/id="start-application"[\s\S]*?<\/button>/u)?.[0] ?? '';
+
+    expect(startButton).toContain('disabled={start.isPending || isWaiting}');
+    expect(STUDENT_PAGE_SOURCE).toContain('<StartDraftPanel accountStatus={accountStatus} />');
+    expect(STUDENT_PAGE_SOURCE).toContain("const isWaiting = accountStatus !== 'verified';");
+  });
+
+  it('tells the student why the button will not act', () => {
+    expect(STUDENT_PAGE_SOURCE).toContain('const notice = accountStartNotice(accountStatus);');
+    expect(STUDENT_PAGE_SOURCE).toContain('id="account-verification-heading"');
+    expect(STUDENT_PAGE_SOURCE).toContain("'Account not accepted' : 'Waiting for verification'");
   });
 });

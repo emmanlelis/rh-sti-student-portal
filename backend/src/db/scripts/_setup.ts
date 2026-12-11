@@ -22,6 +22,23 @@ export function connectForScript(): Knex | null {
   return knexFactory(config);
 }
 
+/**
+ * The database name a connection string points at, or null when it cannot be read.
+ *
+ * Provisioning prints this before it writes anything, because the one mistake an operator
+ * cannot undo by refreshing the page is creating the school's first administrator on the wrong
+ * database. Only the name is ever returned: the string it came from holds the password.
+ */
+export function databaseNameFromConnectionUrl(connectionString: string | undefined): string | null {
+  if (!connectionString) return null;
+  try {
+    const name = new URL(connectionString).pathname.replace(/^\//u, '');
+    return name.length > 0 ? name : null;
+  } catch {
+    return null;
+  }
+}
+
 export function describeError(error: unknown): Record<string, unknown> {
   if (!(error instanceof Error)) return { error };
   const withCode = error as Error & { code?: string; syscall?: string; address?: string };

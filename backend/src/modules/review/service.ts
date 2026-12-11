@@ -13,6 +13,7 @@ import { logger } from '../../config/logger.js';
 import type { Actor } from '../../http/request-context.js';
 import type { ApplicationDetailView, ApplicationsService } from '../applications/service.js';
 import type { ApplicationsRepository } from '../applications/repository.js';
+import { toProfilePhotoView, type ProfilePhotoView } from '../students/service.js';
 import type { ReviewDecisionBody, ReviewQueueQuery } from './schemas.js';
 import type { QueueItem, ReviewRepository } from './repository.js';
 
@@ -45,9 +46,19 @@ export type ReviewQueueItem = {
   readonly studentId: string;
   readonly studentNumber: string;
   readonly accountStatus: string | null;
+  /** `student` from the portal, `office` from the counter. The screen tags the second one. */
+  readonly source: string;
   readonly fullName: string;
-  readonly course: string | null;
-  readonly yearLevel: string | null;
+  readonly grade: string | null;
+  readonly track: string | null;
+  /**
+   * The student's own picture, so a queue row can show a face without a read per row.
+   *
+   * A view and never a storage key - the same `ProfilePhotoView` the roster list and the student's own
+   * record answer with, built by the same function, because three screens naming one picture should not
+   * each decide what the address of its bytes is.
+   */
+  readonly profilePhoto: ProfilePhotoView | null;
   readonly type: string;
   readonly status: ApplicationStatus;
   readonly submittedAt: Date | null;
@@ -103,9 +114,11 @@ function toItem(row: QueueItem): ReviewQueueItem {
     studentId: row.studentId,
     studentNumber: row.studentNumber,
     accountStatus: row.accountStatus,
+    source: row.source,
     fullName: row.fullName,
-    course: row.course,
-    yearLevel: row.yearLevel,
+    grade: row.grade,
+    track: row.track,
+    profilePhoto: toProfilePhotoView({ id: row.studentId, profilePhoto: row.profilePhoto }),
     type: row.type,
     status: row.status,
     submittedAt: row.submittedAt,
@@ -135,6 +148,7 @@ export function createReviewService(deps: ReviewServiceDependencies): ReviewServ
       const offset = (query.page - 1) * query.perPage;
       const result = await queue.queue({
         ...(query.status ? { status: query.status } : {}),
+        ...(query.source ? { source: query.source } : {}),
         ...(query.studentId ? { studentId: query.studentId } : {}),
         limit: query.perPage,
         offset,

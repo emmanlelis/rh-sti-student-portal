@@ -30,7 +30,8 @@ export class FakeReviewRepository implements ReviewRepository {
 
   /** Every queue row this fake would currently answer with, in queue order. */
   async all(): Promise<readonly QueueItem[]> {
-    const rows = this.applications.rows
+    const rows = this.applications
+      .liveRows()
       .filter((row) => QUEUE_STATUSES.includes(row.status))
       .sort(
         (a, b) =>
@@ -46,7 +47,8 @@ export class FakeReviewRepository implements ReviewRepository {
     const filtered = wanted.filter(
       (item) =>
         (!filter.status || item.status === filter.status) &&
-        (!filter.studentId || item.studentId === filter.studentId),
+        (!filter.studentId || item.studentId === filter.studentId) &&
+        (!filter.source || item.source === filter.source),
     );
 
     return {
@@ -66,10 +68,12 @@ export class FakeReviewRepository implements ReviewRepository {
       studentNumber: student?.studentNumber ?? '',
       accountStatus: (account?.status as StudentAccountStatus | null) ?? null,
       fullName: row.fullName,
-      course: row.course,
-      yearLevel: row.yearLevel,
+      grade: row.grade,
+      track: row.track,
+      profilePhoto: student?.profilePhoto ?? null,
       type: row.type,
       status: row.status,
+      source: row.source,
       submittedAt: row.submittedAt,
       updatedAt: row.updatedAt,
       photoReviewStatus: row.photoReviewStatus,

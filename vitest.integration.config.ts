@@ -57,6 +57,7 @@ export default defineConfig({
       // Same reason as the unit suite: the credential throttle is behaviour worth testing,
       // but not on every request of a suite that logs in dozens of times.
       LOGIN_ATTEMPTS_PER_WINDOW: '100000',
+      CAMPUS_SCAN_ATTEMPTS_PER_WINDOW: '100000',
     },
   },
 });

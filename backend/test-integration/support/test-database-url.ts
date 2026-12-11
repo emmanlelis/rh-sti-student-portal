@@ -7,9 +7,34 @@
  * reached the process before anything destructive runs. The second check is the one
  * that matters - it is independent of the first, so a bug or an override in the
  * config file cannot silently aim `TRUNCATE` at `rh_sti_id`.
+ *
+ * The check is an exact name, not a suffix. A suffix rule would accept any database
+ * that happens to end in `_test` - a scratch database, a renamed copy of the working
+ * one, the RFID ledger's own target on a machine where it was never provisioned - and
+ * the thing being protected against is precisely a name that looks right.
  */
 
 export const TEST_DATABASE_SUFFIX = '_test';
+
+/**
+ * Every database any suite in this repository is permitted to write to, spelled out.
+ * `rh_sti_id_rfid_test` is here because the RFID suite truncates nothing and still has to
+ * prove which database it is standing in before it inserts evidence it can never remove.
+ */
+export const TEST_DATABASE_NAMES = ['rh_sti_id_test', 'rh_sti_id_rfid_test'] as const;
+export type TestDatabaseName = (typeof TEST_DATABASE_NAMES)[number];
+
+/** The name a suite may write to, or a failure that names both the offender and the rule. */
+export function assertAllowedTestDatabaseName(name: string): string {
+  if (!(TEST_DATABASE_NAMES as readonly string[]).includes(name)) {
+    throw new Error(
+      `Refusing to run integration tests against "${name}". Only ${TEST_DATABASE_NAMES.join(
+        ' and ',
+      )} may be written to by this repository's suites.`,
+    );
+  }
+  return name;
+}
 
 /** Reads the database name out of `postgres://user:pass@host:port/name`. */
 export function databaseNameOf(url: string): string {
@@ -39,27 +64,22 @@ export function testDatabaseUrl(configured: string | undefined): string {
 
   const name = databaseNameOf(configured);
   const target = name.endsWith(TEST_DATABASE_SUFFIX) ? name : `${name}${TEST_DATABASE_SUFFIX}`;
+  assertAllowedTestDatabaseName(target);
 
   const parsed = new URL(configured);
   parsed.pathname = `/${target}`;
   return parsed.toString();
 }
 
-/** Throws unless this connection string names a `_test` database. Returns it unchanged. */
+/** Throws unless this connection string names one of the two test databases, exactly. */
 export function assertTestDatabase(url: string | undefined): string {
   if (!url) {
     throw new Error(
-      'The integration suite expected DATABASE_URL to be injected by vitest.integration.config.ts, but it is empty.',
+      'The integration suite expected DATABASE_URL to be injected by its vitest config, but it is empty.',
     );
   }
 
-  const name = databaseNameOf(url);
-  if (!name.endsWith(TEST_DATABASE_SUFFIX)) {
-    throw new Error(
-      `Refusing to run integration tests against "${name}". Only a database whose name ends in ` +
-        `"${TEST_DATABASE_SUFFIX}" may be truncated by this suite.`,
-    );
-  }
+  assertAllowedTestDatabaseName(databaseNameOf(url));
   return url;
 }
 

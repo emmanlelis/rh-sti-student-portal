@@ -28,10 +28,43 @@ export const testKnex: Knex = knexFactory({
 
 /** Child first, so the list reads as a dependency order rather than a guess. */
 const DATA_TABLES = [
+  // The school's own back: one row, and a test that signs it must not hand that ink to the next test
+  // as the standing answer every card of its falls back to. Listed first because nothing references
+  // it and it references nothing - the inheritance is resolved where the card is drawn.
+  'card_back_defaults',
+  // The campus log and the two tables it points at. Listed above the register because an event names
+  // a card: this database has to be empty of passages for the RFID truncate guards to stay quiet, and
+  // a committed campus event here is the same accident as a committed RFID row - the proof of it
+  // living in the dedicated `rh_sti_id_rfid_test` project instead.
+  'campus_events',
+  'visitors',
+  // The heartbeat row is the child of the door, so it is emptied before `campus_devices` exactly as the
+  // passages above are emptied before the cards they name. It holds no evidence - a beat is overwritten
+  // by the next one, and this suite has to be able to forget it - but a row left here would still be a
+  // row the next test found.
+  'campus_device_heartbeats',
+  'campus_devices',
+  // The RFID ledger and its register. Listed because they belong to the same schema, and safe
+  // because each table's TRUNCATE guard refuses only when that table holds evidence: in this
+  // database they must always be empty, and a committed RFID row here is exactly the accident the
+  // guard is designed to make loud rather than silent. Tests that *commit* RFID evidence run in the
+  // dedicated `rh_sti_id_rfid_test` project, which has no reset at all.
+  'rfid_assignments',
+  'rfid_cards',
+  // References students, id_records, users and id_applications, so it leads the list.
+  'replacement_requests',
+  // References id_records one-to-many, so it sits above the cards it logs attempts at.
+  'id_print_events',
   'application_status_history',
   'student_documents',
+  // References id_applications one-to-one, so it sits above it.
+  'id_records',
   'id_applications',
   'refresh_tokens',
+  // What the delete route writes. Listed because a test that counts ledger rows must not read the
+  // previous test's, and CASCADE from `users` would empty it anyway through `deleted_by` - the
+  // row-trigger guards on this table do not speak for TRUNCATE, so nothing here is refused.
+  'account_deletions',
   'student_accounts',
   'students',
   'users',

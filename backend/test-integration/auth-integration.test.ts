@@ -4,7 +4,14 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import { REFRESH_COOKIE_NAME } from '../src/modules/auth/refresh-token.js';
 import { uniqueEmail, testKnex } from './support/db.js';
-import { API, PASSWORD, makeLiveApp, registerStudent, tokenFor } from './support/live-app.js';
+import {
+  API,
+  PASSWORD,
+  makeLiveApp,
+  registerStudent,
+  seedAdmin,
+  tokenFor,
+} from './support/live-app.js';
 
 /**
  * Identity on a real server: argon2 digests that come back out of a column, refresh tokens
@@ -83,6 +90,9 @@ describe('registration writes the identity graph or nothing', () => {
       studentNumber: '2026-05002',
       firstName: 'Colin',
       lastName: 'Reyes',
+      dateOfBirth: '2006-01-09',
+      address: 'Villaramon, Bacolod City',
+      contactNumber: '+63 917 555 0199',
       email: first.email,
       password: PASSWORD,
       confirmPassword: PASSWORD,
@@ -108,6 +118,9 @@ describe('registration writes the identity graph or nothing', () => {
         studentNumber: '2026-05003',
         firstName: 'Colin',
         lastName: 'Reyes',
+        dateOfBirth: '2006-01-09',
+        address: 'Villaramon, Bacolod City',
+        contactNumber: '+63 917 555 0199',
         email: uniqueEmail('colin'),
         password: PASSWORD,
         confirmPassword: PASSWORD,
@@ -124,6 +137,116 @@ describe('registration writes the identity graph or nothing', () => {
     // failed insert must not have created a student either.
     expect(await testKnex('students')).toHaveLength(1);
     expect(await testKnex('users').where({ email: first.email })).toHaveLength(1);
+  });
+
+  it('writes every profile answer onto the roster row, in the columns the office reads', async () => {
+    const student = await registerStudent(app, {
+      seed: 5,
+      middleName: 'Dimaandal',
+      dateOfBirth: '2006-01-09',
+      address: 'Rizal Street, La Carlota City',
+      contactNumber: '+63 918 555 0177',
+    });
+
+    // The birthday is read back with `to_char`, because the driver hands a `date` column to
+    // JavaScript as a Date at local midnight - the same calendar day, but not a string a test can
+    // compare without deciding which timezone it believes it is in.
+    const rosterRow = await testKnex('students')
+      .where({ id: student.studentId })
+      .select('*', testKnex.raw(`to_char(date_of_birth, 'YYYY-MM-DD') as birth_day`))
+      .first();
+    expect(rosterRow).toMatchObject({
+      student_number: student.studentNumber,
+      first_name: 'Juan',
+      middle_name: 'Dimaandal',
+      last_name: 'Dela Cruz',
+      birth_day: '2006-01-09',
+      address: 'Rizal Street, La Carlota City',
+      contact_number: '+63 918 555 0177',
+    });
+
+    // What the roster does not hold, it holds as null rather than as a blank: `school_email` and
+    // `sex` belong to the import, not to this form. Course and year level now
+    // belong to neither: sign-up stopped asking, and the application the student fills in next is
+    // what carries them - which is where the roster gets them, if it gets them at all. The emergency
+    // contact left with them, for the same reason and in the same way: three NULLs, not three blanks.
+    expect(rosterRow).toMatchObject({
+      school_email: null,
+      sex: null,
+      course: null,
+      year_level: null,
+      emergency_contact_name: null,
+      emergency_contact_relation: null,
+      emergency_contact_number: null,
+    });
+  });
+
+  it('leaves a middle name nobody typed absent rather than empty', async () => {
+    const student = await registerStudent(app, { seed: 6 });
+
+    const rosterRow = await testKnex('students')
+      .where({ id: student.studentId })
+      .select('middle_name')
+      .first<{ middle_name: string | null }>();
+    // An empty string in that column would read, years later, as though the registrar had
+    // confirmed the student has no middle name.
+    expect(rosterRow?.middle_name).toBeNull();
+  });
+
+  it('overwrites the names a student corrects at sign-up and keeps the rest of the row', async () => {
+    // The state an import leaves behind, with no login attached to it yet. No route can produce
+    // it - registration writes the student and the account together - so the row is inserted.
+    const [recorded] = await testKnex('students')
+      .insert({
+        student_number: '2026-05010',
+        first_name: 'Nena',
+        middle_name: 'Villanueva',
+        last_name: 'Bactol',
+        course: 'BS Hospitality Management',
+      })
+      .returning('id');
+    const rosterId = String(recorded?.id);
+
+    const student = await registerStudent(app, {
+      studentNumber: '2026-05010',
+      firstName: 'Neena',
+      lastName: 'Bactol-Reyes',
+      dateOfBirth: '2005-11-02',
+      address: 'Brgy. Alungon, Bacolod City',
+      contactNumber: '+63 917 555 0188',
+    });
+
+    // The account landed on the row that already existed, instead of beside a new one.
+    expect(student.studentId).toBe(rosterId);
+    expect(await testKnex('students').where({ student_number: '2026-05010' })).toHaveLength(1);
+
+    const after = await testKnex('students')
+      .where({ id: rosterId })
+      .select('*', testKnex.raw(`to_char(date_of_birth, 'YYYY-MM-DD') as birth_day`))
+      .first();
+    // The two names go in as the student typed them - the profile page shows that row, so a
+    // correction that stopped at the blank-keeping rule would keep showing the registrar's
+    // spelling. The birthday and the contact columns were blank and take the typed answer, and
+    // `coalesce(?, col)` on a box the form leaves empty (here: the middle name) keeps the record.
+    expect(after).toMatchObject({
+      first_name: 'Neena',
+      last_name: 'Bactol-Reyes',
+      middle_name: 'Villanueva',
+      birth_day: '2005-11-02',
+      address: 'Brgy. Alungon, Bacolod City',
+      contact_number: '+63 917 555 0188',
+    });
+    // ...and the one column the office had already recorded is still its own.
+    expect(after?.course).toBe('BS Hospitality Management');
+    // Year level is a blank sign-up no longer offers to fill: the application is what reaches it,
+    // and an application has not been written on this row. So are the three contact columns - the
+    // office may have recorded somebody to call, or may not, and signing up changes neither answer.
+    expect(after?.year_level).toBeNull();
+    expect(after).toMatchObject({
+      emergency_contact_name: null,
+      emergency_contact_relation: null,
+      emergency_contact_number: null,
+    });
   });
 });
 
@@ -160,6 +283,173 @@ describe('logging in against the stored digest', () => {
     expect(rows.every((row) => /^[0-9a-f]{64}$/.test(String(row.token_hash)))).toBe(true);
     expect(rows.some((row) => row.token_hash === raw)).toBe(false);
     expect(JSON.stringify(rows)).not.toContain(raw);
+  });
+});
+
+describe('signing in with the student number', () => {
+  /** The number door, exactly as the login form sends it. */
+  function signIn(body: Record<string, unknown>) {
+    return request(app)
+      .post(`${API}/auth/login`)
+      .send({ ...body, password: PASSWORD });
+  }
+
+  it('opens the same account the address opens, out of the real rows', async () => {
+    const student = await registerStudent(app, { seed: 21 });
+
+    const byNumber = await signIn({ identifier: student.studentNumber });
+    expect(byNumber.status).toBe(200);
+    expect(byNumber.body.user.id).toBe(student.userId);
+
+    // One account, two doors: the session the number opened carries the address the
+    // registration used, because the join landed on the same row the email lookup finds.
+    const me = await request(app)
+      .get(`${API}/auth/me`)
+      .set('Authorization', `Bearer ${byNumber.body.accessToken}`);
+    expect(me.body).toMatchObject({
+      user: { id: student.userId, email: student.email },
+      student: { studentNumber: student.studentNumber, accountStatus: 'pending' },
+    });
+
+    // The roster number is what is stored, and the CHECK on `students.student_number` is
+    // what makes the pattern the form validates the same pattern the lookup can rely on.
+    const roster = await testKnex('students').where({ id: student.studentId }).first();
+    expect(roster?.student_number).toBe(student.studentNumber);
+  });
+
+  it('answers an unknown number, an unknown address and a wrong password identically', async () => {
+    const student = await registerStudent(app, { seed: 22 });
+
+    const unknownNumber = await signIn({ identifier: '2026-98765' });
+    const unknownEmail = await signIn({ identifier: 'nobody@rh-sti.edu.ph' });
+    const wrongPassword = await request(app)
+      .post(`${API}/auth/login`)
+      .send({ identifier: student.studentNumber, password: 'correct horse battery staplE' });
+
+    expect(unknownNumber.status).toBe(401);
+    expect(unknownNumber.body).toEqual(unknownEmail.body);
+    expect(unknownNumber.body).toEqual(wrongPassword.body);
+    expect(unknownNumber.body.error.code).toBe('INVALID_CREDENTIALS');
+    // The refusal is about the credential pair, so a probe learns nothing about the roster.
+    expect(JSON.stringify(unknownNumber.body)).not.toContain('2026-98765');
+    expect(await sessionsOf(student.userId)).toHaveLength(1);
+  });
+
+  it('refuses a roster number that no login has claimed', async () => {
+    const student = await registerStudent(app, { seed: 23 });
+
+    // The state an office roster is in before the student signs up. No route can produce it -
+    // registration writes the student and the account in one transaction - so the row is
+    // inserted here, and the resolution chain is what the test is about.
+    const unclaimed = await testKnex('students')
+      .insert({ student_number: '2026-98765', first_name: 'Aling', last_name: 'Naku' })
+      .returning('id');
+    const links = await testKnex('student_accounts')
+      .where({ student_id: String(unclaimed[0]?.id) })
+      .select('*');
+    expect(links).toEqual([]);
+
+    const attempt = await signIn({ identifier: '2026-98765' });
+
+    expect(attempt.status).toBe(401);
+    expect(attempt.body.error.code).toBe('INVALID_CREDENTIALS');
+    // And it did not fall through to somebody else's account.
+    expect(await sessionsOf(student.userId)).toHaveLength(1);
+  });
+
+  it('refuses the number door for a login that was soft-deleted, as it refuses the address door', async () => {
+    const student = await registerStudent(app, { seed: 24 });
+
+    // The login row is only hidden, never removed, so the account and the roster row are still
+    // there and the resolution chain still finds them. `users.findById` filters `deleted_at`,
+    // and that filter is the thing this test is about.
+    await testKnex('users').where({ id: student.userId }).update({ deleted_at: testKnex.fn.now() });
+
+    const byNumber = await signIn({ identifier: student.studentNumber });
+    const byEmail = await signIn({ identifier: student.email });
+
+    expect(byNumber.status).toBe(401);
+    expect(byNumber.body).toEqual(byEmail.body);
+  });
+
+  it('refuses a withdrawn roster row even while its account and login are intact', async () => {
+    const student = await registerStudent(app, { seed: 25 });
+
+    // Requirement: a student who left keeps their ID history, so the row stays with
+    // `deleted_at` set. `students.findByNumber` filters it, and the login must inherit that
+    // filter rather than look the number up unfiltered.
+    await testKnex('students')
+      .where({ id: student.studentId })
+      .update({ deleted_at: testKnex.fn.now() });
+
+    const attempt = await signIn({ identifier: student.studentNumber });
+
+    expect(attempt.status).toBe(401);
+    expect(attempt.body.error.code).toBe('INVALID_CREDENTIALS');
+    // The address still works - withdrawal is an academic fact, not a security one, and login
+    // is decided by `users`. This asserts the existing policy rather than inventing a new one.
+    expect((await signIn({ identifier: student.email })).status).toBe(200);
+  });
+
+  it('applies the existing account policy to the number door', async () => {
+    const student = await registerStudent(app, { seed: 26 });
+
+    // Disabled is the one account state that stops a login today, and it stops it the same way
+    // whichever door was used. `rejected` and `pending` are not login questions at all, which is
+    // the existing policy this change deliberately does not alter.
+    await testKnex('users').where({ id: student.userId }).update({ is_active: false });
+
+    const byNumber = await signIn({ identifier: student.studentNumber });
+    const byEmail = await signIn({ identifier: student.email });
+
+    expect(byNumber.status).toBe(401);
+    expect(byNumber.body.error.code).toBe('ACCOUNT_DISABLED');
+    expect(byNumber.body).toEqual(byEmail.body);
+  });
+
+  it('cannot resolve one number to two accounts, because the schema refuses the second', async () => {
+    const student = await registerStudent(app, { seed: 27 });
+
+    // The ambiguity case, answered by PostgreSQL rather than by the repository: the two unique
+    // constraints sit exactly on the columns the resolution walks, so the chain has one answer
+    // or none. Anything else would be a login that picks a user at random.
+    await expect(
+      testKnex('students').insert({
+        student_number: student.studentNumber,
+        first_name: 'Twins',
+        last_name: 'Terrible',
+      }),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    await expect(
+      testKnex('student_accounts').insert({
+        user_id: student.userId,
+        student_id: student.studentId,
+      }),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    const resolved = await testKnex('student_accounts as links')
+      .join('students as s', 's.id', 'links.student_id')
+      .where('s.student_number', student.studentNumber)
+      .select('links.user_id');
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0]?.user_id).toBe(student.userId);
+  });
+
+  it('leaves the administrator door on the address alone', async () => {
+    const admin = await seedAdmin(app);
+
+    // An administrator has no roster row, so the number door has nothing to say about them:
+    // it must not become a second way in, and it must not hint that they are missing one.
+    const byNumber = await signIn({ identifier: admin.email });
+    expect(byNumber.status).toBe(200);
+    expect(byNumber.body.user.role).toBe('admin');
+
+    const missing = await request(app)
+      .post(`${API}/auth/login`)
+      .send({ identifier: '2026-00001', password: PASSWORD });
+    expect(missing.status).toBe(401);
+    expect(missing.body.error.code).toBe('INVALID_CREDENTIALS');
   });
 });
 

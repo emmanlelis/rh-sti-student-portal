@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   ApiRequestError,
+  apiDelete,
   apiGet,
   apiGetBlob,
   apiPatch,
@@ -333,7 +334,7 @@ describe('a partial change', () => {
     fetchMock.mockResolvedValue(jsonResponse({ application: { id: 'a-1' } }));
     setAccessToken('token-3');
 
-    await apiPatch('/api/v1/applications/a-1', { schoolEmail: 'student@rh-sti.edu.ph' });
+    await apiPatch('/api/v1/applications/a-1', { contactNumber: '09171234567' });
 
     const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
     expect(init.method).toBe('PATCH');
@@ -342,7 +343,7 @@ describe('a partial change', () => {
     expect(init.credentials).toBe('include');
     expect(headerOf(fetchMock.mock.calls[0], 'Content-Type')).toBe('application/json');
     expect(headerOf(fetchMock.mock.calls[0], 'Authorization')).toBe('Bearer token-3');
-    expect(bodyOf(fetchMock.mock.calls[0])).toBe('{"schoolEmail":"student@rh-sti.edu.ph"}');
+    expect(bodyOf(fetchMock.mock.calls[0])).toBe('{"contactNumber":"09171234567"}');
   });
 
   it('is renewed and replayed once, like any other authorised request', async () => {
@@ -378,6 +379,72 @@ describe('a partial change', () => {
       status: 409,
       code: 'APPLICATION_NOT_EDITABLE',
     });
+  });
+});
+
+describe('a removal', () => {
+  it('is sent as DELETE with nothing to send, and reads 204 as no payload', async () => {
+    // The route destroys the row and answers with an empty 204 on purpose, so a client that tried
+    // to read what it deleted would be reading a stream that was never written.
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    setAccessToken('token-4');
+
+    await expect(apiDelete('/api/v1/students/s-1')).resolves.toBeUndefined();
+
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(init.method).toBe('DELETE');
+    expect(init.credentials).toBe('include');
+    expect(bodyOf(fetchMock.mock.calls[0])).toBeUndefined();
+    expect(headerOf(fetchMock.mock.calls[0], 'Content-Type')).toBeNull();
+    expect(headerOf(fetchMock.mock.calls[0], 'Authorization')).toBe('Bearer token-4');
+  });
+
+  it('renews a dead token and replays the same DELETE once', async () => {
+    fetchMock
+      .mockResolvedValueOnce(unauthorized('TOKEN_EXPIRED'))
+      .mockResolvedValue(new Response(null, { status: 204 }));
+
+    const renew = vi.fn(async () => {
+      setAccessToken('token-fresh');
+      return true;
+    });
+    setTokenRejectedHandler(renew);
+    setAccessToken('token-stale');
+
+    await expect(apiDelete('/api/v1/students/s-1')).resolves.toBeUndefined();
+
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect((fetchMock.mock.calls[1]?.[1] as RequestInit).method).toBe('DELETE');
+    expect(headerOf(fetchMock.mock.calls[1], 'Authorization')).toBe('Bearer token-fresh');
+  });
+
+  it('carries the paperwork refusal through as the server wrote it', async () => {
+    // The message is the whole answer this screen gets: it names what is on file and what to do
+    // instead, so a client that replaced it with "could not delete" would hide the instruction.
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          error: {
+            code: 'ACCOUNT_HAS_PAPERWORK',
+            message: 'This account still has 1 card on file, so it cannot be deleted.',
+          },
+        },
+        409,
+      ),
+    );
+    setAccessToken('token-4');
+
+    const renew = vi.fn(async () => true);
+    setTokenRejectedHandler(renew);
+
+    await expect(apiDelete('/api/v1/students/s-1')).rejects.toMatchObject({
+      status: 409,
+      code: 'ACCOUNT_HAS_PAPERWORK',
+      message: 'This account still has 1 card on file, so it cannot be deleted.',
+    });
+    // A refusal about the account is not a refusal of the token, and refreshing would be a slow
+    // way of arriving back at the same 409.
+    expect(renew).not.toHaveBeenCalled();
   });
 });
 

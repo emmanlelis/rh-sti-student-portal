@@ -23,15 +23,30 @@ export const MAX_IMAGE_PIXELS = 20_000_000;
 export const ALLOWED_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png'] as const;
 export type AllowedImageMimeType = (typeof ALLOWED_IMAGE_MIME_TYPES)[number];
 
+/** A sworn statement is a page, so the page itself is accepted beside the scan of it. */
+export const AFFIDAVIT_MIME_TYPES = ['application/pdf', ...ALLOWED_IMAGE_MIME_TYPES] as const;
+export type AffidavitMimeType = (typeof AFFIDAVIT_MIME_TYPES)[number];
+
+/**
+ * Everything `student_documents.mime_type` may hold, in the order its CHECK lists it.
+ *
+ * The images come first because they are what the Phase 2 table was built for; the PDF is the one
+ * widening, and the contract test reads this array against the live CHECK so the two cannot drift.
+ */
+export const DOCUMENT_MIME_TYPES = [...ALLOWED_IMAGE_MIME_TYPES, 'application/pdf'] as const;
+export type DocumentMimeType = (typeof DOCUMENT_MIME_TYPES)[number];
+
 /**
  * Types a student may upload from the application form. `other` is deliberately absent:
  * supporting documents have their own rules (which page, who approves them) that arrive
  * with the record-management phase, and an open-ended upload type is the usual way a
- * private storage directory turns into a file host.
+ * private storage directory turns into a file host. An affidavit is not open-ended - one
+ * named paper, for one named reason - so it is here.
  */
 export const UPLOADABLE_DOCUMENT_TYPES = [
   'photo',
   'signature',
+  'affidavit',
 ] as const satisfies readonly DocumentType[];
 export type UploadableDocumentType = (typeof UPLOADABLE_DOCUMENT_TYPES)[number];
 

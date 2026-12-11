@@ -1,6 +1,8 @@
 import type { Express } from 'express';
 import request from 'supertest';
 
+import type { Cluster, Grade, Track } from '@rh-sti/shared';
+
 import { createApp } from '../../src/app.js';
 import { createDependencies } from '../../src/container.js';
 import { hashPassword } from '../../src/modules/auth/password.js';
@@ -52,6 +54,11 @@ export type RegisteredStudent = {
 /**
  * Registers through the public route rather than inserting rows, because the three-table
  * transaction (user + student + account, pending) is one of the things under test.
+ *
+ * The profile fields default to plausible values so that the ~150 suites that only need
+ * "a student" stay one line long, and every one of them is overridable for the tests that are
+ * about the profile itself. The emergency contact is not among them: sign-up does not ask whom to
+ * call, so a fixture that needs one says so with `setEmergencyContact`.
  */
 export async function registerStudent(
   app: Express,
@@ -59,9 +66,13 @@ export async function registerStudent(
     seed?: number;
     firstName?: string;
     lastName?: string;
+    middleName?: string | null;
     email?: string;
     studentNumber?: string;
     password?: string;
+    address?: string;
+    contactNumber?: string;
+    dateOfBirth?: string;
   } = {},
 ): Promise<RegisteredStudent> {
   const seed = options.seed ?? Math.floor(Math.random() * 100_000) + 1;
@@ -75,6 +86,10 @@ export async function registerStudent(
       studentNumber,
       firstName: options.firstName ?? 'Juan',
       lastName: options.lastName ?? 'Dela Cruz',
+      ...(options.middleName === undefined ? {} : { middleName: options.middleName }),
+      dateOfBirth: options.dateOfBirth ?? '2006-03-14',
+      address: options.address ?? 'Purok 4, Brgy. San Roque, Bacolod City',
+      contactNumber: options.contactNumber ?? '+63 917 555 0142',
       email,
       password,
       confirmPassword: password,
@@ -100,6 +115,38 @@ export async function registerStudent(
     userId,
     studentId: student.student_id,
   };
+}
+
+/**
+ * A contact, recorded the way a student records one.
+ *
+ * Sign-up stopped asking whom to call, so `registerStudent` cannot leave one behind, and a fixture
+ * that needs the column filled has to say so. The route is the only writer the app has, which is
+ * what keeps the CHECK satisfied and the row shaped like a real one.
+ */
+export async function setEmergencyContact(
+  app: Express,
+  student: RegisteredStudent,
+  contact: { name: string; relation: string; number: string } = {
+    name: 'Ana Dela Cruz',
+    relation: 'Mother',
+    number: '+63 917 555 0180',
+  },
+): Promise<void> {
+  const response = await request(app)
+    .patch(`${API}/students/${student.studentId}/emergency-contact`)
+    .set('Authorization', `Bearer ${student.token}`)
+    .send({
+      emergencyContactName: contact.name,
+      emergencyContactRelation: contact.relation,
+      emergencyContactNumber: contact.number,
+    });
+
+  if (response.status !== 200) {
+    throw new Error(
+      `Emergency contact write failed: ${response.status} ${JSON.stringify(response.body)}`,
+    );
+  }
 }
 
 /** A real administrator: the register route only ever creates students, so this one is seeded. */
@@ -145,15 +192,42 @@ export async function tokenFor(app: Express, email: string): Promise<string> {
   return response.body.accessToken as string;
 }
 
-export const COMPLETE_INFORMATION = {
-  course: 'BSIT',
-  yearLevel: '3',
+/**
+ * The programme an application states, as a legal answer.
+ *
+ * The three values are copied from the school's own lists in `shared/src/programmes.ts`, and the
+ * object is annotated with their types so a rename there fails here at compile time rather than as a
+ * 422 in thirty suites. The pairing matters as much as the words: a cluster belongs to exactly one
+ * track, so `Maritime` travels with the TechPro Track and with nothing else.
+ *
+ * Not the roster's vocabulary, and not copied onto it. `students` holds its own `course`,
+ * `year_level` and `grade_level` for the office's grouping and the profile surfaces to read, and an
+ * application changes none of those columns: a track name is not a course. A test that needs a roster
+ * row with a course writes one the way the registrar does.
+ */
+export const COMPLETE_INFORMATION: {
+  grade: Grade;
+  section: string;
+  track: Track;
+  cluster: Cluster;
+  address: string;
+  contactNumber: string;
+} = {
+  grade: '12',
+  section: 'Mabini',
+  track: 'TechPro Track',
+  cluster: 'Maritime',
   address: 'Purok 4, Brgy. San Isidro',
   contactNumber: '09171234567',
-  schoolEmail: 'juan@rh-sti.edu.ph',
 };
 
-/** The five fields readiness looks for, filled in through the API. */
+/**
+ * The fields readiness looks for, filled in through the API.
+ *
+ * A body that names a field the application does not carry is stripped by the request schema rather
+ * than refused, so it files an empty draft; a fixture built on a stale vocabulary fails here with a
+ * 200 and only trips later, at submit.
+ */
 export async function openDraft(
   app: Express,
   token: string,
@@ -171,6 +245,47 @@ export async function openDraft(
     id: response.body.application.id as string,
     applicationNumber: response.body.application.applicationNumber as string,
   };
+}
+
+/**
+ * Verify the account a self-registration left pending, through the route the office uses.
+ *
+ * The issuance gate reads `student_accounts.status`, and `student_accounts_verification_coherent`
+ * ties a `verified` row to the administrator and the moment that made it so. Both of those are what
+ * this route writes, so a fixture that reached the status by UPDATE would be testing a row the
+ * schema would refuse, and a fixture that skipped it would be testing the refusal.
+ */
+export async function verifyStudent(
+  app: Express,
+  adminToken: string,
+  studentId: string,
+): Promise<void> {
+  const response = await request(app)
+    .patch(`${API}/students/${studentId}/account`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ status: 'verified' });
+
+  if (response.status !== 200) {
+    throw new Error(
+      `Account verification failed: ${response.status} ${JSON.stringify(response.body)}`,
+    );
+  }
+}
+
+/**
+ * The same verdict for a fixture that has no administrator of its own.
+ *
+ * Submitting an application now requires a verified account, so a fixture that wants a submitted
+ * row first wants the office's judgement. The administrator is seeded rather than shared between
+ * tests, which is what every other file in this suite already does, and the verification is written
+ * by that administrator through the route.
+ */
+export async function verifyStudentAccount(
+  app: Express,
+  student: RegisteredStudent,
+): Promise<void> {
+  const office = await seedAdmin(app);
+  await verifyStudent(app, office.token, student.studentId);
 }
 
 /** Uploads bytes as `type`, with a filename that must never be trusted. */

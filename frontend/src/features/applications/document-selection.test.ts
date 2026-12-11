@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   checkDimensions,
   checkSelection,
+  sniffDocumentFormat,
   sniffImageFormat,
   type SelectionProbe,
 } from './document-selection';
@@ -20,6 +21,9 @@ const PNG_HEADER = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 const JPEG_HEADER = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46]);
 const GIF_HEADER = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);
 const SVG_HEADER = new Uint8Array([...new TextEncoder().encode('<svg xmlns')]);
+const PDF_HEADER = new Uint8Array([...new TextEncoder().encode('%PDF-1.7\n1 0 obj')]);
+/** The OLE compound file that begins a `.doc`, which is what a typed affidavit usually is. */
+const DOC_HEADER = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
 
 function probe(overrides: Partial<SelectionProbe> = {}): SelectionProbe {
   return { sizeBytes: 240_000, firstBytes: PNG_HEADER, ...overrides };
@@ -72,6 +76,40 @@ describe('choosing a file', () => {
     expect(checkSelection('photo', probe({ firstBytes: SVG_HEADER }))?.message).toContain(
       'The photograph',
     );
+  });
+});
+
+describe('the affidavit of loss', () => {
+  it('reads a PDF by its header, and still reads a scan as a scan', () => {
+    expect(sniffDocumentFormat(PDF_HEADER)).toBe('application/pdf');
+    expect(sniffDocumentFormat(JPEG_HEADER)).toBe('image/jpeg');
+    expect(sniffDocumentFormat(PNG_HEADER)).toBe('image/png');
+    expect(sniffDocumentFormat(DOC_HEADER)).toBeNull();
+  });
+
+  it('takes the statement as a page or as a picture of the page', () => {
+    expect(checkSelection('affidavit', probe({ firstBytes: PDF_HEADER }))).toBeNull();
+    expect(checkSelection('affidavit', probe({ firstBytes: JPEG_HEADER }))).toBeNull();
+  });
+
+  it('refuses the word-processing file a typed affidavit usually is', () => {
+    const issue = checkSelection('affidavit', probe({ firstBytes: DOC_HEADER }));
+
+    expect(issue?.code).toBe('not_image');
+    expect(issue?.message).toContain('The affidavit of loss');
+    expect(issue?.message).toContain('PDF');
+  });
+
+  it('holds the affidavit to the same byte ceiling, and to no image rule', () => {
+    const oversized = probe({ firstBytes: PDF_HEADER, sizeBytes: MAX_DOCUMENT_BYTES + 1 });
+    expect(checkSelection('affidavit', oversized)?.code).toBe('too_large');
+    // A PDF has no pixels, so the decompression guard has nothing to say about one.
+    expect(checkDimensions('affidavit', 0, 0)).toBeNull();
+  });
+
+  it('does not let the PDF through the photograph or the signature slot', () => {
+    expect(checkSelection('photo', probe({ firstBytes: PDF_HEADER }))?.code).toBe('not_image');
+    expect(checkSelection('signature', probe({ firstBytes: PDF_HEADER }))?.code).toBe('not_image');
   });
 });
 

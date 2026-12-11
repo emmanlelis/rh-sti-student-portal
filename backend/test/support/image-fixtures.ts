@@ -68,9 +68,12 @@ export function pngBuffer(width = 120, height = 150): Buffer {
 }
 
 /**
- * SOI, a JFIF APP0 segment, one start-of-frame carrying the dimensions, then EOI. The
- * scan data is empty: the validator's job is the marker walk and the completeness check,
- * neither of which reads entropy-coded bytes.
+ * The order an actual encoder writes: SOI, APP0, DQT, SOF0, DHT, SOS, a little scan data, EOI.
+ *
+ * The quantisation table is not decoration. libjpeg-turbo, Chrome's encoder, Windows Paint and
+ * every phone camera put DQT before the frame header, so a fixture that goes straight from APP0
+ * to SOF0 lets a validator that mis-reads the DQT marker pass its own tests while refusing every
+ * real photograph. The scan bytes carry no 0xff, so nothing here depends on byte stuffing.
  */
 export function jpegBuffer(width = 120, height = 150): Buffer {
   const app0 = Buffer.from([
@@ -90,6 +93,9 @@ export function jpegBuffer(width = 120, height = 150): Buffer {
     0x00, // no thumbnail
   ]);
 
+  // The length field counts itself but not the marker: 2 + 1 table id + 64 values = 67.
+  const dqt = Buffer.from([0xff, 0xdb, 0x00, 0x43, 0x00, ...new Array(64).fill(0x10)]);
+
   const sof0 = Buffer.alloc(17);
   sof0.writeUInt8(0xff, 0);
   sof0.writeUInt8(0xc0, 1);
@@ -102,11 +108,30 @@ export function jpegBuffer(width = 120, height = 150): Buffer {
   sof0.writeUInt8(0x11, 11);
   sof0.writeUInt8(0, 12);
 
+  const dht = Buffer.from([0xff, 0xc4, 0x00, 0x06, 0x00, 0x01, 0x02, 0x03]);
+  const sos = Buffer.from([0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00]);
+  const scan = Buffer.alloc(24, 0x2a);
+
   return Buffer.concat([
     Buffer.from([0xff, 0xd8, 0xff]),
     app0.subarray(1), // keep the 0xff that closes the SOI marker
+    dqt,
     sof0,
+    dht,
+    sos,
+    scan,
     Buffer.from([0xff, 0xd9]),
+  ]);
+}
+
+/** A real photo in which the encoder padded the marker with 0xff fill bytes, as T.81 allows. */
+export function jpegWithFillBytes(width = 120, height = 150): Buffer {
+  const whole = jpegBuffer(width, height);
+  const at = whole.indexOf(Buffer.from([0xff, 0xdb]));
+  return Buffer.concat([
+    whole.subarray(0, at),
+    Buffer.from([0xff, 0xff]), // two fill bytes in front of the DQT marker
+    whole.subarray(at),
   ]);
 }
 
@@ -136,6 +161,21 @@ export function svgBuffer(): Buffer {
 
 export function pdfBuffer(): Buffer {
   return Buffer.concat([Buffer.from('%PDF-1.4\n', 'ascii'), Buffer.alloc(64, 0x20)]);
+}
+
+/**
+ * A PDF the way a word processor or a scanner writes one: version line, body, trailer.
+ *
+ * `pdfBuffer()` above stops before the trailer, which is exactly what an upload cut off mid-stream
+ * looks like, and is the right fixture for a file an image slot must refuse. Anything that has to be
+ * *accepted* as a PDF uses this one.
+ */
+export function signedPdfBuffer(): Buffer {
+  return Buffer.concat([
+    Buffer.from('%PDF-1.4\n', 'ascii'),
+    Buffer.alloc(64, 0x20),
+    Buffer.from('\n%%EOF\n', 'ascii'),
+  ]);
 }
 
 export function executableBuffer(): Buffer {

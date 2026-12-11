@@ -13,6 +13,8 @@ import {
   seedAdmin,
   tokenFor,
   upload,
+  verifyStudent,
+  verifyStudentAccount,
 } from './support/live-app.js';
 
 /**
@@ -44,7 +46,7 @@ describe('the draft a student starts', () => {
 
     expect(first.applicationNumber).toBe(`APP-${new Date().getFullYear()}-000001`);
 
-    const continued = await openDraft(app, student.token, { course: 'BSCS' });
+    const continued = await openDraft(app, student.token, { track: 'Academic Track' });
     expect(continued.id).toBe(first.id);
     expect(await testKnex('id_applications').where({ student_id: student.studentId })).toHaveLength(
       1,
@@ -52,7 +54,7 @@ describe('the draft a student starts', () => {
 
     // The patch went through, and the number did not change with it.
     const row = await testKnex('id_applications').where({ id: first.id }).first();
-    expect(row?.course).toBe('BSCS');
+    expect(row?.track).toBe('Academic Track');
     expect(row?.application_number).toBe(first.applicationNumber);
   });
 
@@ -97,6 +99,7 @@ describe('submitting', () => {
     const draft = await openDraft(app, student.token);
 
     await upload(app, student.token, draft.id, 'photo', jpegBuffer(200, 260));
+    await verifyStudentAccount(app, student);
 
     const attempt = await submit(app, student.token, draft.id);
     expect(attempt.status).toBe(422);
@@ -114,6 +117,7 @@ describe('submitting', () => {
     const draft = await openDraft(app, student.token);
     await upload(app, student.token, draft.id, 'photo', jpegBuffer(200, 260));
     await upload(app, student.token, draft.id, 'signature', pngBuffer(200, 80));
+    await verifyStudentAccount(app, student);
 
     const submitted = await submit(app, student.token, draft.id);
     expect(submitted.status).toBe(200);
@@ -129,6 +133,7 @@ describe('submitting', () => {
     const draft = await openDraft(app, student.token);
     await upload(app, student.token, draft.id, 'photo', jpegBuffer(200, 260));
     await upload(app, student.token, draft.id, 'signature', pngBuffer(200, 80));
+    await verifyStudentAccount(app, student);
 
     // Two pooled connections, one guarded UPDATE. The loser waits on the row lock, then finds
     // zero rows matching `status in (draft, needs_correction)` and answers 409.
@@ -149,6 +154,7 @@ describe('submitting', () => {
     const draft = await openDraft(app, student.token);
     await upload(app, student.token, draft.id, 'photo', jpegBuffer(200, 260));
     await upload(app, student.token, draft.id, 'signature', pngBuffer(200, 80));
+    await verifyStudentAccount(app, student);
     expect((await submit(app, student.token, draft.id)).status).toBe(200);
 
     const again = await submit(app, student.token, draft.id);
@@ -161,16 +167,17 @@ describe('submitting', () => {
     const draft = await openDraft(app, student.token);
     await upload(app, student.token, draft.id, 'photo', jpegBuffer(200, 260));
     await upload(app, student.token, draft.id, 'signature', pngBuffer(200, 80));
+    await verifyStudentAccount(app, student);
     await submit(app, student.token, draft.id);
 
     const patch = await request(app)
       .patch(`${API}/applications/${draft.id}`)
       .set('Authorization', `Bearer ${student.token}`)
-      .send({ course: 'BSHRM' });
+      .send({ track: 'Academic Track', cluster: 'Field Experience' });
 
     expect(patch.status).toBe(409);
-    expect((await testKnex('id_applications').where({ id: draft.id }).first())?.course).not.toBe(
-      'BSHRM',
+    expect((await testKnex('id_applications').where({ id: draft.id }).first())?.track).not.toBe(
+      'Academic Track',
     );
   });
 
@@ -185,6 +192,120 @@ describe('submitting', () => {
         .update({ status: 'submitted', submitted_at: testKnex.fn.now() })
         .where({ id: draft.id }),
     ).rejects.toMatchObject({ code: '23514' });
+  });
+});
+
+describe('submitting before the office has judged the account', () => {
+  /**
+   * The student's rule, on real rows: an account a self-registration left pending may do
+   * everything except submit.
+   *
+   * The unit suite proves the response shape; what only PostgreSQL can answer is that the verdict
+   * is read from `student_accounts` inside the same transaction that flips the application, so the
+   * refusal cannot be talked past by an administrator who verifies the account a moment later, and
+   * that the refuse leaves the ledger as empty as it found it.
+   */
+  it('refuses a pending account and leaves the completed draft exactly where it was', async () => {
+    const student = await registerStudent(app, { seed: 40 });
+    const draft = await openDraft(app, student.token);
+    await upload(app, student.token, draft.id, 'photo', jpegBuffer(200, 260));
+    await upload(app, student.token, draft.id, 'signature', pngBuffer(200, 80));
+
+    const refused = await submit(app, student.token, draft.id);
+    expect(refused.status).toBe(403);
+    expect(refused.body.error.code).toBe('VERIFICATION_PENDING');
+    expect(refused.body.error.message).toMatch(/administrator still needs to verify/iu);
+
+    const row = await testKnex('id_applications').where({ id: draft.id }).first();
+    expect(row?.status).toBe('draft');
+    expect(row?.submitted_at).toBeNull();
+    expect(
+      await testKnex('application_status_history').where({ application_id: draft.id }),
+    ).toHaveLength(0);
+  });
+
+  it('refuses a rejected account in its own words', async () => {
+    const student = await registerStudent(app, { seed: 41 });
+    const office = await seedAdmin(app);
+    const draft = await openDraft(app, student.token);
+    await upload(app, student.token, draft.id, 'photo', jpegBuffer(200, 260));
+    await upload(app, student.token, draft.id, 'signature', pngBuffer(200, 80));
+
+    // Rejection is a judgement the office makes through its route, so this fixture asks for it
+    // rather than writing the row; the schema would refuse a `rejected` account that named nobody.
+    const rejected = await request(app)
+      .patch(`${API}/students/${student.studentId}/account`)
+      .set('Authorization', `Bearer ${office.token}`)
+      .send({ status: 'rejected' });
+    expect(rejected.status).toBe(200);
+
+    const refused = await submit(app, student.token, draft.id);
+    expect(refused.status).toBe(403);
+    expect(refused.body.error.code).toBe('VERIFICATION_PENDING');
+    expect(refused.body.error.message).toMatch(/was not accepted/iu);
+  });
+
+  it('refuses the student and not the form, while an unverified draft is still incomplete', async () => {
+    // Order matters and this is the measurement: the account rule is answered before readiness, so
+    // a pending student who has uploaded nothing is told to wait for the office, not nagged about
+    // a photograph they are still allowed to attach.
+    const student = await registerStudent(app, { seed: 42 });
+    const draft = await openDraft(app, student.token, {});
+
+    const refused = await submit(app, student.token, draft.id);
+    expect(refused.status).toBe(403);
+    expect(refused.body.error.code).toBe('VERIFICATION_PENDING');
+  });
+
+  it('opens the door the moment the administrator signs off, for the same application', async () => {
+    const student = await registerStudent(app, { seed: 43 });
+    const office = await seedAdmin(app);
+    const draft = await openDraft(app, student.token);
+    await upload(app, student.token, draft.id, 'photo', jpegBuffer(200, 260));
+    await upload(app, student.token, draft.id, 'signature', pngBuffer(200, 80));
+
+    expect((await submit(app, student.token, draft.id)).status).toBe(403);
+
+    await verifyStudent(app, office.token, student.studentId);
+
+    const submitted = await submit(app, student.token, draft.id);
+    expect(submitted.status).toBe(200);
+    expect(submitted.body.application.status).toBe('submitted');
+
+    // One ledger row, the draft -> submitted the submit itself wrote: the two refusals wrote nothing.
+    const ledger = await testKnex('application_status_history')
+      .where({ application_id: draft.id })
+      .select('from_status', 'to_status');
+    expect(ledger).toEqual([{ from_status: 'draft', to_status: 'submitted' }]);
+  });
+
+  it('lets a pending student draft, fill in and upload, and only submit is refused', async () => {
+    // The ruling was "submit only", so the four requests that come before it have to keep working
+    // while the account waits its turn - otherwise the paperwork could not be ready when it does.
+    const student = await registerStudent(app, { seed: 44 });
+    const draft = await openDraft(app, student.token, {});
+
+    const patched = await request(app)
+      .patch(`${API}/applications/${draft.id}`)
+      .set('Authorization', `Bearer ${student.token}`)
+      .send(COMPLETE_INFORMATION);
+    expect(patched.status).toBe(200);
+
+    expect((await upload(app, student.token, draft.id, 'photo', jpegBuffer(220, 280))).status).toBe(
+      201,
+    );
+    expect(
+      (await upload(app, student.token, draft.id, 'signature', pngBuffer(260, 90))).status,
+    ).toBe(201);
+
+    const detail = await request(app)
+      .get(`${API}/applications/${draft.id}`)
+      .set('Authorization', `Bearer ${student.token}`);
+    expect(detail.status).toBe(200);
+    expect(detail.body.application.readiness).toEqual({ canSubmit: true, missing: [] });
+    expect(detail.body.application.status).toBe('draft');
+
+    expect((await submit(app, student.token, draft.id)).status).toBe(403);
   });
 });
 
@@ -266,6 +387,7 @@ describe('the whole flow, in one transaction-per-request sequence', () => {
     const draft = await openDraft(app, student.token);
     await upload(app, student.token, draft.id, 'photo', jpegBuffer(300, 380));
     await upload(app, student.token, draft.id, 'signature', pngBuffer(300, 120));
+    await verifyStudentAccount(app, student);
     expect((await submit(app, student.token, draft.id)).status).toBe(200);
 
     const admin = await seedAdmin(app);
@@ -287,5 +409,110 @@ describe('the whole flow, in one transaction-per-request sequence', () => {
       .where({ application_id: draft.id, is_current: true })
       .select('document_type');
     expect(documents.map((row) => row.document_type).sort()).toEqual(['photo', 'signature']);
+  });
+});
+
+describe('the roster row a programme on an application never touches', () => {
+  /** The two columns the office groups the roster by, for one student. Only the import writes them. */
+  async function programmeOf(studentId: string): Promise<{
+    course: string | null;
+    year_level: string | null;
+  }> {
+    return await testKnex('students')
+      .where({ id: studentId })
+      .select('course', 'year_level')
+      .first<{ course: string | null; year_level: string | null }>();
+  }
+
+  /** The columns the application does carry the programme in. */
+  async function filedProgramme(applicationId: string): Promise<{
+    grade: string | null;
+    section: string | null;
+    track: string | null;
+    cluster: string | null;
+  }> {
+    return await testKnex('id_applications')
+      .where({ id: applicationId })
+      .select('grade', 'section', 'track', 'cluster')
+      .first<{
+        grade: string | null;
+        section: string | null;
+        track: string | null;
+        cluster: string | null;
+      }>();
+  }
+
+  it('is left as sign-up made it, even when the draft is created with a programme', async () => {
+    const student = await registerStudent(app, { seed: 41 });
+
+    // Sign-up stopped asking, so a self-registered roster row starts as blank here. It stays blank:
+    // the student's answer is `"TechPro Track"`, and a track is not a course.
+    expect(await programmeOf(student.studentId)).toMatchObject({ course: null, year_level: null });
+
+    const draft = await openDraft(app, student.token, COMPLETE_INFORMATION);
+
+    expect(await programmeOf(student.studentId)).toMatchObject({ course: null, year_level: null });
+    // Stated once, on the row that asked for it - which is the row the card and the queue read.
+    expect(await filedProgramme(draft.id)).toMatchObject({
+      grade: COMPLETE_INFORMATION.grade,
+      section: COMPLETE_INFORMATION.section,
+      track: COMPLETE_INFORMATION.track,
+      cluster: COMPLETE_INFORMATION.cluster,
+    });
+  });
+
+  it('is left alone by a later save too, whichever column that save carries', async () => {
+    const student = await registerStudent(app, { seed: 42 });
+    const draft = await openDraft(app, student.token, { track: 'Academic Track' });
+
+    const patched = await request(app)
+      .patch(`${API}/applications/${draft.id}`)
+      .set('Authorization', `Bearer ${student.token}`)
+      .send({ grade: '11' });
+    expect(patched.status).toBe(200);
+
+    // Two saves, both programme columns written, and the roster has not moved by one value.
+    expect(await filedProgramme(draft.id)).toMatchObject({
+      grade: '11',
+      track: 'Academic Track',
+    });
+    expect(await programmeOf(student.studentId)).toMatchObject({ course: null, year_level: null });
+  });
+
+  it('keeps the programme the office recorded when the student names a different one', async () => {
+    // The state an import leaves behind: a roster row that already knows what its student studies.
+    const [recorded] = await testKnex('students')
+      .insert({
+        student_number: '2026-06100',
+        first_name: 'Nena',
+        last_name: 'Bactol',
+        course: 'BS Hospitality Management',
+        year_level: '4',
+      })
+      .returning('id');
+    const rosterId = String(recorded?.id);
+
+    const student = await registerStudent(app, {
+      seed: 43,
+      studentNumber: '2026-06100',
+      firstName: 'Nena',
+      lastName: 'Bactol',
+    });
+    expect(student.studentId).toBe(rosterId);
+
+    const draft = await openDraft(app, student.token, COMPLETE_INFORMATION);
+
+    // The card is cut from the application, which keeps the student's own words; the roster keeps
+    // the office's. There is no longer any path from one to the other to test for precedence.
+    expect(await programmeOf(rosterId)).toMatchObject({
+      course: 'BS Hospitality Management',
+      year_level: '4',
+    });
+    expect(await filedProgramme(draft.id)).toMatchObject({
+      grade: COMPLETE_INFORMATION.grade,
+      section: COMPLETE_INFORMATION.section,
+      track: COMPLETE_INFORMATION.track,
+      cluster: COMPLETE_INFORMATION.cluster,
+    });
   });
 });

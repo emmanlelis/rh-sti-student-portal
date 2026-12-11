@@ -4,13 +4,25 @@ import { createApplicationsRepository } from './modules/applications/repository.
 import { createApplicationsService } from './modules/applications/service.js';
 import { createAuthRepository } from './modules/auth/repository.js';
 import { createAuthService } from './modules/auth/service.js';
+import { createCampusRepository } from './modules/campus/repository.js';
+import { createCampusService } from './modules/campus/service.js';
+import { createDashboardRepository } from './modules/dashboard/repository.js';
+import { createDashboardService } from './modules/dashboard/service.js';
 import { createDocumentsRepository } from './modules/documents/repository.js';
 import { createDocumentsService } from './modules/documents/service.js';
+import { createIdRecordsRepository } from './modules/id-records/repository.js';
+import { createIdRecordsService } from './modules/id-records/service.js';
+import { createReplacementsRepository } from './modules/replacements/repository.js';
+import { createReplacementService } from './modules/replacements/service.js';
+import { createRfidRepository } from './modules/rfid/repository.js';
+import { createRfidService } from './modules/rfid/service.js';
 import { createStatusHistoryRepository } from './modules/review/history.js';
 import { createReviewRepository } from './modules/review/repository.js';
 import { createReviewService } from './modules/review/service.js';
 import { createStudentsRepository } from './modules/students/repository.js';
 import { createStudentsService } from './modules/students/service.js';
+import { createVisitorsRepository } from './modules/visitors/repository.js';
+import { createVisitorsService } from './modules/visitors/service.js';
 import { createStorageProvider } from './services/storage/index.js';
 
 /**
@@ -40,10 +52,17 @@ export function createDependencies(): ApiDependencies | null {
   const documentsRepository = createDocumentsRepository(db);
   const statusHistory = createStatusHistoryRepository(db);
 
+  // One provider instance for every service that touches stored bytes. The local-disk provider
+  // holds no state, but sharing it keeps the swap to a bucket in one place and makes the
+  // replacement copies and the uploads read and write through the same object.
+  const storage = createStorageProvider();
+
+  const studentsService = createStudentsService({ repository: studentsRepository, storage });
+
   const documents = createDocumentsService({
     repository: documentsRepository,
     applications: applicationsRepository,
-    storage: createStorageProvider(),
+    storage,
   });
 
   const applications = createApplicationsService({
@@ -51,6 +70,7 @@ export function createDependencies(): ApiDependencies | null {
     documents,
     students: studentsRepository,
     history: statusHistory,
+    storage,
   });
 
   const review = createReviewService({
@@ -59,11 +79,52 @@ export function createDependencies(): ApiDependencies | null {
     applicationsService: applications,
   });
 
+  const replacements = createReplacementService({
+    repository: createReplacementsRepository(db),
+    storage,
+    applicationsService: applications,
+  });
+
+  // The card module reads three tables at once and writes one of them, so it takes only a
+  // repository: the owner, the printed number and the eligibility are all re-read from the
+  // application and the roster row inside its own transaction. Nothing here depends on the
+  // applications *service*, which is what keeps the graph one-way.
+  const idRecords = createIdRecordsService({ repository: createIdRecordsRepository(db) });
+
+  // Statistics and badges are built differently on purpose. The tiles are grouped counts over four
+  // tables, which no other module owns, so that read has a repository of its own. The badges are five
+  // questions the workflow screens already answer, so this takes those screens' services and keeps only
+  // their totals - a badge written as its own COUNT would be a second predicate free to drift from the
+  // list it claims to count.
+  const dashboard = createDashboardService({
+    repository: createDashboardRepository(db),
+    queues: { students: studentsService, review, idRecords },
+  });
+
+  // The RFID register is independent of the card module by ruling: it reads the roster and account
+  // rows for eligibility inside its own transactions and never touches `id_records`, so like the
+  // two modules above it takes only a repository.
+  const rfid = createRfidService({ repository: createRfidRepository(db) });
+
+  // The gate reads the register and appends to its own ledger; it never writes `rfid_cards` or
+  // `rfid_assignments`, which is why it needs no service from another module to answer a tap.
+  const campus = createCampusService({ repository: createCampusRepository(db) });
+
+  // The visitor book is the other half of the same plastic: it locks a card to read its stock status and
+  // writes only `visitors`, so like the gate it takes a repository rather than the register's service.
+  const visitors = createVisitorsService({ repository: createVisitorsRepository(db) });
+
   return {
     auth: createAuthService({ repository: createAuthRepository(db) }),
-    students: createStudentsService(studentsRepository),
+    students: studentsService,
     applications,
     documents,
     review,
+    replacements,
+    idRecords,
+    dashboard,
+    rfid,
+    campus,
+    visitors,
   };
 }

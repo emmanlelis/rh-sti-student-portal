@@ -2,9 +2,10 @@ import { useQueryClient } from '@tanstack/react-query';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
-import type { StudentAccountStatus, UserRole } from '@rh-sti/shared';
+import type { EmergencyContact, StudentAccountStatus, UserRole } from '@rh-sti/shared';
 
 import { apiGet, apiPost, setAccessToken, setTokenRejectedHandler } from '../../lib/api';
+import type { RegisterRequest } from './register-form-model';
 
 /**
  * The signed-in session, held in memory.
@@ -21,6 +22,8 @@ export type PublicUser = {
   readonly role: UserRole;
   readonly isActive: boolean;
   readonly lastLoginAt: string | null;
+  /** Whether this account must answer with an authenticator code before the API opens it. */
+  readonly totpEnabled: boolean;
 };
 
 /** Null for an administrator - the student record is a property of a student account. */
@@ -33,6 +36,11 @@ export type PublicStudent = {
   readonly course: string | null;
   readonly gradeLevel: string | null;
   readonly yearLevel: string | null;
+  /**
+   * The contact the school holds on the account. Null for an account opened before registration
+   * asked for it.
+   */
+  readonly emergencyContact: EmergencyContact;
   readonly accountStatus: StudentAccountStatus;
 };
 
@@ -43,12 +51,37 @@ type AuthSessionResponse = {
   readonly user: PublicUser;
 };
 
+/** What `/auth/login` answers instead of a session when the account is an administrator with a device bound. */
+type MfaChallengeResponse = {
+  readonly mfaRequired: true;
+  readonly challenge: string;
+  readonly expiresInSeconds: number;
+};
+
+type LoginResponse = AuthSessionResponse | MfaChallengeResponse;
+
 type CurrentUserResponse = {
   readonly user: PublicUser;
   readonly student: PublicStudent | null;
 };
 
 export type SessionStatus = 'bootstrapping' | 'signedOut' | 'signedIn';
+
+/**
+ * The two ways a password can end.
+ *
+ * `codeRequired` is not a failure and not a half-open session: the server holds no refresh token and no
+ * bearer token for it, only a short-lived ticket that says the password was right. The caller's job is to
+ * ask for the code and hand the ticket back, which is why the challenge is returned to the screen rather
+ * than kept here - a challenge that is never completed needs no cleanup.
+ */
+export type SignInOutcome =
+  | { readonly kind: 'signedIn'; readonly user: PublicUser }
+  | {
+      readonly kind: 'codeRequired';
+      readonly challenge: string;
+      readonly expiresInSeconds: number;
+    };
 
 type SessionCore = {
   readonly status: SessionStatus;
@@ -57,14 +90,17 @@ type SessionCore = {
 };
 
 export type Session = SessionCore & {
-  readonly signIn: (email: string, password: string) => Promise<PublicUser>;
+  readonly signIn: (credential: string, password: string) => Promise<SignInOutcome>;
+  readonly completeSignIn: (challenge: string, code: string) => Promise<PublicUser>;
+  readonly signUp: (form: RegisterRequest) => Promise<PublicUser>;
   readonly signOut: () => Promise<void>;
+  readonly refresh: () => Promise<void>;
 };
 
 const SIGNED_OUT: SessionCore = { status: 'signedOut', user: null, student: null };
 
 export function homePathFor(role: UserRole | undefined): string {
-  return role === 'admin' ? '/admin/review' : '/application';
+  return role === 'admin' ? '/admin' : '/id-application';
 }
 
 /**
@@ -146,23 +182,73 @@ export function SessionProvider({ children }: { children: ReactNode }): ReactNod
     };
   }, [queryClient]);
 
-  const signIn = useCallback(
-    async (email: string, password: string): Promise<PublicUser> => {
-      const session = await apiPost<AuthSessionResponse>(
-        '/api/v1/auth/login',
-        { email, password },
-        {
-          anonymous: true,
-        },
-      );
-      setAccessToken(session.accessToken);
-
+  /** The point where a token exists: read who it belongs to and put the tree behind it. */
+  const adopt = useCallback(
+    async (accessToken: string): Promise<PublicUser> => {
+      setAccessToken(accessToken);
       const me = await apiGet<CurrentUserResponse>('/api/v1/auth/me');
       queryClient.clear();
       setCore({ status: 'signedIn', user: me.user, student: me.student });
       return me.user;
     },
     [queryClient],
+  );
+
+  const signIn = useCallback(
+    async (credential: string, password: string): Promise<SignInOutcome> => {
+      // One field for either door: the API decides from the shape of the value whether it is
+      // an address or a student number, so this client never has to know which one was typed.
+      const response = await apiPost<LoginResponse>(
+        '/api/v1/auth/login',
+        { identifier: credential, password },
+        {
+          anonymous: true,
+        },
+      );
+      if ('mfaRequired' in response) {
+        return {
+          kind: 'codeRequired',
+          challenge: response.challenge,
+          expiresInSeconds: response.expiresInSeconds,
+        };
+      }
+
+      return { kind: 'signedIn', user: await adopt(response.accessToken) };
+    },
+    [adopt],
+  );
+
+  /**
+   * The second half of an administrator's sign-in.
+   *
+   * The challenge travels back untouched and the code is the only new fact: the server re-reads the
+   * account, the binding and the clock, so nothing here is trusted from the first call. A refused code
+   * throws rather than returning a shape to test, which keeps the screen's error path the same one it
+   * already has for a wrong password.
+   */
+  const completeSignIn = useCallback(
+    async (challenge: string, code: string): Promise<PublicUser> => {
+      const session = await apiPost<AuthSessionResponse>(
+        '/api/v1/auth/totp/verify',
+        { challenge, code },
+        { anonymous: true },
+      );
+      return adopt(session.accessToken);
+    },
+    [adopt],
+  );
+
+  const signUp = useCallback(
+    async (form: RegisterRequest): Promise<PublicUser> => {
+      // Registration is a credential endpoint like sign-in, so it goes out without a bearer
+      // token and receives one back: the API answers 201 with a live session and the same
+      // cookie, which is why the sign-up screen has no "confirm your email" step to wait on.
+      const session = await apiPost<AuthSessionResponse>('/api/v1/auth/register', form, {
+        anonymous: true,
+      });
+      return adopt(session.accessToken);
+    },
+    [adopt],
   );
 
   const signOut = useCallback(async (): Promise<void> => {
@@ -177,7 +263,32 @@ export function SessionProvider({ children }: { children: ReactNode }): ReactNod
     }
   }, [queryClient]);
 
-  const value = useMemo<Session>(() => ({ ...core, signIn, signOut }), [core, signIn, signOut]);
+  /**
+   * Re-read who is signed in.
+   *
+   * The session is read once, at sign-in, and then trusted - which is what makes the header and the
+   * profile form able to answer without a request. A student who corrects their own name or address
+   * moves exactly those cached facts, so the write that moved them calls this: without it the page
+   * introduces the student by the name they have just replaced, and the form seeds itself from an
+   * email address that is no longer the account's.
+   *
+   * A refusal leaves the session as it was. The write that asked for this has already landed, the
+   * token still opens the API, and the next reload or silent sign-in brings the names back up to
+   * date - which is a stale header, not a broken login.
+   */
+  const refresh = useCallback(async (): Promise<void> => {
+    try {
+      const me = await apiGet<CurrentUserResponse>('/api/v1/auth/me');
+      setCore({ status: 'signedIn', user: me.user, student: me.student });
+    } catch {
+      // Deliberately silent, for the reason above.
+    }
+  }, []);
+
+  const value = useMemo<Session>(
+    () => ({ ...core, signIn, completeSignIn, signUp, signOut, refresh }),
+    [core, signIn, completeSignIn, signUp, signOut, refresh],
+  );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

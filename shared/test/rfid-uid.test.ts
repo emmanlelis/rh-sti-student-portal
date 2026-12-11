@@ -59,18 +59,42 @@ describe('formatRfidUidForDisplay', () => {
   it('passes through an odd-length UID rather than mis-pairing it', () => {
     expect(formatRfidUidForDisplay('12345')).toBe('12345');
   });
+
+  it('round-trips back through the normaliser, so what a screen shows searches', () => {
+    // The register's search box canonicalises what is typed into it, so the number an operator reads
+    // off a row - separators and all - has to find the card it names.
+    expect(normalizeRfidUid(formatRfidUidForDisplay('04A89123'))).toMatchObject({
+      ok: true,
+      uid: '04A89123',
+    });
+  });
 });
 
 describe('deriveRfidDisplayState', () => {
   it.each([
-    [{ assignmentStatus: 'active' }, 'ACTIVE'],
     [{ assignmentStatus: 'assigned' }, 'ACTIVE'],
     [{ assignmentStatus: 'lost' }, 'LOST'],
     [{ assignmentStatus: 'replaced' }, 'REPLACED'],
-    [{ assignmentStatus: 'disabled' }, 'DISABLED'],
-    [{ assignmentStatus: 'deactivated' }, 'DEACTIVATED'],
+    [{ assignmentStatus: 'retired' }, 'RETIRED'],
     [{ assignmentStatus: null, stockStatus: 'in_stock' }, 'UNASSIGNED'],
+    [{ assignmentStatus: null, stockStatus: 'visitor_pass' }, 'VISITOR_PASS'],
+    [{ assignmentStatus: null, stockStatus: 'assigned' }, 'ACTIVE'],
+    // Switched off is not gone: the student is still named on it, and the one fact the office acted
+    // to record is the one this label has to carry (owner's ruling of 2026-11-23).
+    [{ assignmentStatus: null, stockStatus: 'disabled' }, 'DISABLED'],
+    [{ assignmentStatus: null, stockStatus: 'lost' }, 'LOST'],
+    [{ assignmentStatus: null, stockStatus: 'retired' }, 'RETIRED'],
+    [{ assignmentStatus: null, stockStatus: 'voided' }, 'VOIDED'],
+    [{}, 'UNASSIGNED'],
   ])('maps %o to %s', (input, expected) => {
     expect(deriveRfidDisplayState(input)).toBe(expected);
+  });
+
+  it('lets the assignment speak over the card when both are present', () => {
+    // A replaced assignment's card has already left `assigned` in the same transaction; the label
+    // still comes from the assignment, because the question asked is about the student's credential.
+    expect(deriveRfidDisplayState({ assignmentStatus: 'replaced', stockStatus: 'retired' })).toBe(
+      'REPLACED',
+    );
   });
 });

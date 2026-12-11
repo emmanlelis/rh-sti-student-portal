@@ -78,3 +78,31 @@ export const REVIEW_ITEMS: readonly ReviewItemLabel[] = REVIEW_ITEM_KEYS.map((ke
 }));
 
 export const REVIEW_STATUS_OPTIONS: readonly ReviewStatus[] = ['pending', 'approved', 'rejected'];
+
+/**
+ * Why the Approve button may not be pressed yet, or null when it may.
+ *
+ * An approval is one statement about three parts, and the dropdowns start on `pending` - so the
+ * button used to be clickable the moment the page opened, and one fast click stamped a judgement on
+ * the photograph, the signature and the information that nobody had made yet. Requiring all three to
+ * say Approved is what turns the click into a deliberate act instead of a reflex.
+ *
+ * A part marked Rejected blocks it too, which is the same rule the reviewer would otherwise learn
+ * from a refused request: an approval cannot coexist with a part sent back. Note that this is a
+ * guard on the click, not a restatement of the API - the route refuses a rejected part and accepts a
+ * silent pending one, and this is the half it does not do.
+ */
+export function approvalBlocker(
+  items: Partial<Record<ReviewItemKey, ReviewStatus>>,
+): string | null {
+  const waiting = REVIEW_ITEMS.filter((item) => items[item.key] !== 'approved').map(
+    (item) => item.label,
+  );
+  if (waiting.length === 0) return null;
+  return `Set ${andList(waiting)} to Approved first.`;
+}
+
+function andList(labels: readonly string[]): string {
+  if (labels.length < 2) return labels.join('');
+  return `${labels.slice(0, -1).join(', ')} and ${labels.slice(-1).join('')}`;
+}

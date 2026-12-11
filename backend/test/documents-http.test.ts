@@ -12,8 +12,10 @@ import {
   makeTestApp,
   openDraft,
   people,
+  studentIdOf,
   TEST_PASSWORD,
   type TestApp,
+  verifyAccount,
 } from './support/make-test-app.js';
 import { gifBuffer, jpegBuffer, pngBuffer, svgBuffer } from './support/image-fixtures.js';
 
@@ -176,10 +178,12 @@ describe('photo and signature upload', () => {
     await upload(draft.id, 'photo', jpegBuffer());
     await upload(draft.id, 'signature', pngBuffer());
     const token = await tokenFor(juan.email);
-    await request(app)
+    await verifyAccount(app, studentIdOf(juan.email));
+    const submitted = await request(app)
       .post(`${API}/applications/${draft.id}/submit`)
       .set('Authorization', `Bearer ${token}`)
       .send();
+    expect(submitted.status).toBe(200);
 
     const response = await upload(draft.id, 'photo', jpegBuffer(90, 90));
 
@@ -233,12 +237,247 @@ describe('versioned replacement', () => {
     expect(fixture.documents.rows).toHaveLength(0);
   });
 
+  it('answers a closed editability window with the same refusal and no orphan', async () => {
+    // The window check moved inside the transaction, so this is the answer a submit that landed
+    // between the pre-read and the lock now produces. The bytes went first, so they must come back
+    // off - a file no row names is exactly what the sweep would later have to guess about.
+    fixture.documents.outcomeOverride = 'not_editable';
+    const response = await upload(draft.id, 'photo', jpegBuffer());
+
+    expect(response.status).toBe(409);
+    expect(response.body.error.code).toBe('CONFLICT');
+    expect(response.body.error.message).toMatch(/no longer editable/);
+    expect(fixture.storage.keysWritten).toHaveLength(1);
+    expect(fixture.storage.keysDeleted).toEqual(fixture.storage.keysWritten);
+    expect(fixture.documents.rows).toHaveLength(0);
+  });
+
+  it('answers a deleted application with 404 and no orphan', async () => {
+    fixture.documents.outcomeOverride = 'application_not_found';
+    const response = await upload(draft.id, 'photo', jpegBuffer());
+
+    expect(response.status).toBe(404);
+    expect(response.body.error.message).toBe('Application was not found.');
+    expect(fixture.storage.keysWritten).toHaveLength(1);
+    expect(fixture.storage.keysDeleted).toEqual(fixture.storage.keysWritten);
+    expect(fixture.documents.rows).toHaveLength(0);
+  });
+
   it('reports a storage failure as a server error, without a row', async () => {
     fixture.storage.failNextPut = true;
     const response = await upload(draft.id, 'photo', jpegBuffer());
 
     expect(response.status).toBe(500);
     expect(fixture.documents.rows).toHaveLength(0);
+  });
+});
+
+/**
+ * The card desk's own upload.
+ *
+ * The route exists because a printed card shows a picture that has to be right at the counter, and
+ * the application behind it has by then left the window requirement 5 gives the student. So the
+ * interesting assertions are the two halves of that sentence together: the desk lands where the
+ * student is refused, and the desk is refused the things the student is refused too - the GIF, the
+ * oversized file, the wrong student.
+ */
+describe('the office replacing a photo or signature for printing', () => {
+  /** Replaces bytes as the office, on the route that names the student and carries the application. */
+  async function officeUpload(
+    studentId: string,
+    applicationId: string,
+    type: string,
+    body: Buffer,
+    options: { email?: string; contentType?: string } = {},
+  ) {
+    const token = await tokenFor(options.email ?? admin.email);
+    return request(app)
+      .post(`${API}/students/${studentId}/documents`)
+      .set('Authorization', `Bearer ${token}`)
+      .field('type', type)
+      .field('applicationId', applicationId)
+      .attach('file', body, {
+        filename: 'counter-photo.jpg',
+        contentType: options.contentType ?? 'image/jpeg',
+      });
+  }
+
+  /** Draft, both uploads, verified, submitted, approved - the state a card is cut from. */
+  async function approvedApplication(): Promise<string> {
+    await upload(draft.id, 'photo', jpegBuffer(300, 300));
+    await upload(draft.id, 'signature', pngBuffer(200, 80));
+    await verifyAccount(app, studentIdOf(juan.email));
+
+    const studentToken = await tokenFor(juan.email);
+    expect(
+      (
+        await request(app)
+          .post(`${API}/applications/${draft.id}/submit`)
+          .set('Authorization', `Bearer ${studentToken}`)
+          .send()
+      ).status,
+    ).toBe(200);
+
+    expect(
+      (
+        await request(app)
+          .post(`${API}/applications/${draft.id}/decision`)
+          .set('Authorization', `Bearer ${await tokenFor(admin.email)}`)
+          .send({ decision: 'approve' })
+      ).status,
+    ).toBe(200);
+
+    return draft.id;
+  }
+
+  it('replaces what the student can no longer touch', async () => {
+    const applicationId = await approvedApplication();
+
+    // The window has closed for the student, which is the whole reason the desk route exists.
+    const asStudent = await upload(applicationId, 'photo', jpegBuffer(90, 90));
+    expect(asStudent.status).toBe(409);
+
+    const response = await officeUpload(
+      juan.studentId,
+      applicationId,
+      'photo',
+      jpegBuffer(400, 500),
+    );
+
+    expect(response.status).toBe(201);
+    expect(response.body.document).toMatchObject({
+      applicationId,
+      documentType: 'photo',
+      mimeType: 'image/jpeg',
+      widthPx: 400,
+      heightPx: 500,
+      version: 2,
+      isCurrent: true,
+      // The desk did not judge the picture it filed; it is the reviewer's word to give.
+      reviewStatus: 'pending',
+    });
+
+    const superseded = fixture.documents.rows.find((row) => row.version === 1 && !row.isCurrent);
+    expect(superseded?.documentType).toBe('photo');
+  });
+
+  it('leaves the roster row and the bytes it replaced exactly as they were', async () => {
+    const applicationId = await approvedApplication();
+    const before = await request(app)
+      .get(`${API}/students/${juan.studentId}`)
+      .set('Authorization', `Bearer ${await tokenFor(admin.email)}`);
+    const firstKey = fixture.storage.keysWritten[0] ?? '';
+
+    await officeUpload(juan.studentId, applicationId, 'photo', jpegBuffer(400, 500));
+
+    const after = await request(app)
+      .get(`${API}/students/${juan.studentId}`)
+      .set('Authorization', `Bearer ${await tokenFor(admin.email)}`);
+    expect(after.body).toEqual(before.body);
+
+    // The old file is not overwritten: the version the reviewer looked at stays addressable.
+    expect(fixture.storage.keysWritten).toHaveLength(3);
+    expect(fixture.storage.keysWritten.slice(0, 2)).toContain(firstKey);
+    expect(fixture.storage.keysDeleted).toHaveLength(0);
+  });
+
+  it('refuses the student, even on their own record', async () => {
+    const applicationId = await approvedApplication();
+
+    const response = await officeUpload(juan.studentId, applicationId, 'photo', jpegBuffer(), {
+      email: juan.email,
+    });
+
+    expect(response.status).toBe(403);
+    expect(fixture.documents.rows.filter((row) => row.version === 2)).toHaveLength(0);
+    // The refusal happens before the bytes are stored, so nothing is left to sweep.
+    expect(fixture.storage.keysWritten).toHaveLength(2);
+  });
+
+  it('requires a token', async () => {
+    const applicationId = await approvedApplication();
+
+    const response = await request(app)
+      .post(`${API}/students/${juan.studentId}/documents`)
+      .field('type', 'photo')
+      .field('applicationId', applicationId)
+      .attach('file', jpegBuffer(), 'x.jpg');
+
+    expect(response.status).toBe(401);
+  });
+
+  it('refuses an application that belongs to another student, and keeps the pair apart', async () => {
+    const mariaApplication = await approvedApplicationFor(maria.email);
+
+    const response = await officeUpload(juan.studentId, mariaApplication, 'photo', jpegBuffer());
+
+    expect(response.status).toBe(422);
+    expect(response.body.error.details[0].path).toBe('applicationId');
+    // Nothing was filed against either student, and because the pair is checked before the bytes
+    // are put, there is no orphan to sweep either.
+    expect(
+      fixture.documents.rows.filter((row) => row.applicationId === mariaApplication),
+    ).toHaveLength(2);
+    expect(fixture.storage.keysWritten).toHaveLength(2);
+    expect(fixture.storage.keysDeleted).toHaveLength(0);
+  });
+
+  /** The same fixture for the second student, so a mismatch is two real records and not a made-up id. */
+  async function approvedApplicationFor(email: string): Promise<string> {
+    const othersDraft = await openDraft(app, email, COMPLETE_INFORMATION);
+    await upload(othersDraft.id, 'photo', jpegBuffer(300, 300), { email });
+    await upload(othersDraft.id, 'signature', pngBuffer(200, 80), { email });
+    await verifyAccount(app, studentIdOf(email));
+    expect(
+      (
+        await request(app)
+          .post(`${API}/applications/${othersDraft.id}/submit`)
+          .set('Authorization', `Bearer ${await tokenFor(email)}`)
+          .send()
+      ).status,
+    ).toBe(200);
+    return othersDraft.id;
+  }
+
+  it('applies the student upload rules to the desk upload', async () => {
+    const applicationId = await approvedApplication();
+
+    const gif = await officeUpload(juan.studentId, applicationId, 'photo', gifBuffer());
+    const oversized = await officeUpload(
+      juan.studentId,
+      applicationId,
+      'photo',
+      Buffer.concat([jpegBuffer(), Buffer.alloc(MAX_DOCUMENT_BYTES, 0x20)]),
+    );
+    const noFile = await request(app)
+      .post(`${API}/students/${juan.studentId}/documents`)
+      .set('Authorization', `Bearer ${await tokenFor(admin.email)}`)
+      .field('type', 'photo')
+      .field('applicationId', applicationId);
+    const wrongType = await officeUpload(juan.studentId, applicationId, 'other', jpegBuffer());
+
+    expect(gif.status).toBe(422);
+    expect(gif.body.error.details[0].message).toContain('GIF');
+    expect(oversized.status).toBe(413);
+    expect(noFile.status).toBe(422);
+    expect(noFile.body.error.details[0].message).toContain('Choose an image file');
+    expect(wrongType.status).toBe(422);
+    expect(wrongType.body.error.details[0].path).toBe('type');
+    expect(fixture.documents.rows.every((row) => row.version === 1)).toBe(true);
+  });
+
+  it('refuses a malformed application id before it reaches the lookup', async () => {
+    await approvedApplication();
+
+    const response = await request(app)
+      .post(`${API}/students/${juan.studentId}/documents`)
+      .set('Authorization', `Bearer ${await tokenFor(admin.email)}`)
+      .field('type', 'photo')
+      .field('applicationId', 'the-one-with-the-blue-tie')
+      .attach('file', jpegBuffer(), 'x.jpg');
+
+    expect(response.status).toBe(422);
+    expect(response.body.error.details[0].path).toBe('applicationId');
   });
 });
 

@@ -9,8 +9,10 @@ import {
   makeTestApp,
   openDraft,
   people,
+  studentIdOf,
   TEST_PASSWORD,
   type TestApp,
+  verifyAccount,
 } from './support/make-test-app.js';
 import { jpegBuffer, pngBuffer } from './support/image-fixtures.js';
 
@@ -68,6 +70,7 @@ async function uploadBoth(email: string, applicationId: string): Promise<void> {
 async function submitApplication(email = juan.email): Promise<string> {
   const applicationId = (await openDraft(app, email, COMPLETE_INFORMATION)).id;
   await uploadBoth(email, applicationId);
+  await verifyAccount(app, studentIdOf(email));
 
   const response = await request(app)
     .post(`${API}/applications/${applicationId}/submit`)
@@ -80,6 +83,62 @@ async function getQueue(query = '') {
   return request(app)
     .get(`${API}/review/queue${query}`)
     .set('Authorization', `Bearer ${adminToken}`);
+}
+
+/**
+ * The walk-in, filed end to end by an administrator: a roster row the school never registered, the
+ * four boxes typed at the counter, both pictures attached, and the submit no student made.
+ *
+ * The number is one nobody in this fixture holds, because the office door reuses a row it recognises
+ * and the test is about the request, not about whose name is on it.
+ *
+ * `submitAs` hands the last step to a student instead, which is how a request keeps the office stamp
+ * and still reaches the queue: since 2026-11-26 the desk's own submission is its own approval.
+ */
+async function fileAtCounter(studentNumber = '2026-00009', submitAs?: string): Promise<string> {
+  const filed = await request(app)
+    .post(`${API}/applications/office`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ studentNumber, firstName: 'Pedro', lastName: 'Bautista' });
+  expect(filed.status).toBe(200);
+  const applicationId = filed.body.application.id as string;
+  const studentId = filed.body.application.studentId as string;
+
+  expect(
+    (
+      await request(app)
+        .patch(`${API}/applications/${applicationId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send(COMPLETE_INFORMATION)
+    ).status,
+  ).toBe(200);
+
+  for (const [type, bytes] of [
+    ['photo', jpegBuffer(120, 150)],
+    ['signature', pngBuffer(200, 60)],
+  ] as const) {
+    expect(
+      (
+        await request(app)
+          .post(`${API}/students/${studentId}/documents`)
+          .set('Authorization', `Bearer ${adminToken}`)
+          .field('applicationId', applicationId)
+          .field('type', type)
+          .attach('file', bytes, { filename: `${type}.png`, contentType: 'image/png' })
+      ).status,
+    ).toBe(201);
+  }
+
+  if (submitAs) await verifyAccount(app, studentIdOf(submitAs));
+
+  const submitted = await request(app)
+    .post(`${API}/applications/${applicationId}/submit`)
+    .set('Authorization', `Bearer ${submitAs ? await tokenFor(submitAs) : adminToken}`);
+  expect(submitted.status).toBe(200);
+  // Where it lands is the ruling: the desk's own submission is the verdict, a student's is not.
+  expect(submitted.body.application.status).toBe(submitAs ? 'submitted' : 'approved');
+
+  return applicationId;
 }
 
 async function decide(applicationId: string, body: Record<string, unknown>, token = adminToken) {
@@ -109,9 +168,13 @@ describe('the review queue', () => {
       studentId: juan.studentId,
       studentNumber: juan.number,
       fullName: 'Juan Dela Cruz',
-      course: 'BSIT',
+      grade: '12',
+      track: 'TechPro Track',
       status: 'submitted',
-      accountStatus: 'pending',
+      // Verified, and it has to be: an account the office has not verified is refused the submit,
+      // so nothing reaches this queue behind a pending one. The reviewer who sees a row here is
+      // looking at a student the office has already accepted.
+      accountStatus: 'verified',
       review: { photo: 'pending', signature: 'pending', info: 'pending', reason: null },
     });
   });
@@ -196,6 +259,104 @@ describe('the review queue', () => {
     const byStudent = await getQueue(`?studentId=${maria.studentId}`);
     expect(byStudent.body.total).toBe(1);
     expect(byStudent.body.items[0].studentNumber).toBe(maria.number);
+  });
+
+  it('says which door a request came through, and lets the queue be split by it', async () => {
+    // The tag the reviewer reads, and the section filter the ID applications screen is built on.
+    // Both are the same column: an office request arrives complete, a portal request may still be
+    // corrected, and the two are triaged as two lists.
+    const portal = await submitApplication();
+    // Stamped at the counter, sent by the student: the door column survives, so the queue still has
+    // an office row to tag - which is the half of this the 2026-11-26 ruling leaves untouched.
+    const counter = await fileAtCounter(maria.number, maria.email);
+
+    const queue = await getQueue();
+    expect(queue.body.total).toBe(2);
+    const sources = new Map(
+      (queue.body.items as { applicationId: string; source: string }[]).map((item) => [
+        item.applicationId,
+        item.source,
+      ]),
+    );
+    expect(sources.get(portal)).toBe('student');
+    expect(sources.get(counter)).toBe('office');
+
+    const officeOnly = await getQueue('?source=office');
+    expect(
+      (officeOnly.body.items as { applicationId: string }[]).map((item) => item.applicationId),
+    ).toEqual([counter]);
+    expect(officeOnly.body.total).toBe(1);
+
+    const portalOnly = await getQueue('?source=student');
+    expect(
+      (portalOnly.body.items as { applicationId: string }[]).map((item) => item.applicationId),
+    ).toEqual([portal]);
+
+    // The detail carries it too: the tag is on the row the reviewer opens, not only on the list.
+    const detail = await request(app)
+      .get(`${API}/applications/${counter}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(detail.body.application.source).toBe('office');
+
+    // And the request the desk both typed and sent is not here at all. Since 2026-11-26 its
+    // submission carries its own verdict, so it goes to the print desk with no queue row behind it.
+    const walkIn = await fileAtCounter();
+    const after = await getQueue();
+    expect(after.body.total).toBe(2);
+    expect(
+      (after.body.items as { applicationId: string }[]).map((item) => item.applicationId),
+    ).not.toContain(walkIn);
+  });
+
+  it('wears the picture the student chose, so a row can show a face', async () => {
+    const applicationId = await submitApplication();
+    // The two document uploads above wrote keys too, so the avatar is the one after this mark.
+    const keysBefore = fixture.storage.keysWritten.length;
+
+    // Earned through the write path a student uses, not typed onto the fake: the queue is meant to
+    // answer with the same picture the profile screen just saved, and only the route proves that.
+    const upload = await request(app)
+      .post(`${API}/students/${juan.studentId}/profile-photo`)
+      .set('Authorization', `Bearer ${await tokenFor(juan.email)}`)
+      .attach('file', pngBuffer(200, 260), { filename: 'me.png', contentType: 'image/png' });
+    expect(upload.status).toBe(200);
+
+    const queue = await getQueue();
+    const row = (queue.body.items as { applicationId: string; profilePhoto: unknown }[]).find(
+      (item) => item.applicationId === applicationId,
+    );
+
+    expect(row?.profilePhoto).toMatchObject({
+      mimeType: 'image/png',
+      contentPath: `/api/v1/students/${juan.studentId}/profile-photo/content`,
+      // The same stamp the record answers with: it is what makes a replaced picture a new cache entry.
+      updatedAt: upload.body.profilePhoto.updatedAt,
+    });
+    // A path the authorized read walks, never the name of the file on the volume.
+    const key = fixture.storage.keysWritten[keysBefore] ?? '';
+    expect(key.startsWith('profile-photos/')).toBe(true);
+    expect(JSON.stringify(queue.body)).not.toContain(key);
+    expect(JSON.stringify(queue.body)).not.toContain('profile_photo_key');
+  });
+
+  it('answers a student who never chose a picture with a null the row can render', async () => {
+    const portal = await submitApplication();
+    // The counter's walk-in: a roster row nobody registered, so there is no account and no avatar -
+    // and the queue still has to show the request rather than drop the row.
+    const counter = await fileAtCounter(maria.number, maria.email);
+
+    const queue = await getQueue();
+    const rows = queue.body.items as { applicationId: string; profilePhoto: unknown }[];
+
+    expect(rows.find((row) => row.applicationId === portal)?.profilePhoto).toBeNull();
+    expect(rows.find((row) => row.applicationId === counter)?.profilePhoto).toBeNull();
+  });
+
+  it('answers a door that does not exist instead of silently showing both', async () => {
+    const response = await getQueue('?source=front_desk');
+
+    expect(response.status).toBe(422);
+    expect(response.body.error.details[0]).toMatchObject({ path: 'source' });
   });
 
   it('answers a filter the queue can never hold instead of showing an empty screen', async () => {
@@ -541,6 +702,10 @@ describe('what the student sees afterwards', () => {
       status: 'needs_correction',
       isEditable: true,
       review: { signature: 'rejected', reason: 'The signature is unreadable. Please redraw it.' },
+      // Detail-only, and read off the account rather than off the paperwork: the name on the
+      // application is the frozen snapshot the card is cut from, while this says what the office
+      // thinks of the person standing behind it today.
+      accountStatus: 'verified',
     });
 
     const timeline = response.body.application.history;
@@ -553,6 +718,29 @@ describe('what the student sees afterwards', () => {
       changedByRole: 'admin',
       reason: 'The signature is unreadable. Please redraw it.',
     });
+  });
+
+  it('reads the account again on every detail, and never on the list', async () => {
+    const applicationId = await submitApplication();
+    const token = await tokenFor(juan.email);
+
+    // The hook, not a route: no decision an administrator can make puts a verified account back to
+    // `pending`, and the state worth proving is the one where the two no longer agree.
+    fixture.auth.unverifyAccount(juan.studentId);
+
+    const detail = await request(app)
+      .get(`${API}/applications/${applicationId}`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(detail.body.application).toMatchObject({ accountStatus: 'pending' });
+
+    // The list row is the same application, and carries no verdict: the check mark belongs beside a
+    // name that is being judged, and adding a query per row to the surfaces that do not show one is
+    // how an N+1 gets written by accident.
+    const list = await request(app)
+      .get(`${API}/applications`)
+      .set('Authorization', `Bearer ${token}`);
+    expect(list.status).toBe(200);
+    expect(list.body.items[0]).not.toHaveProperty('accountStatus');
   });
 
   it('tells the student that an administrator decided without naming which one', async () => {

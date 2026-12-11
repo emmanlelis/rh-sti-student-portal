@@ -1,4 +1,5 @@
 import {
+  APPLICATION_SOURCES,
   APPLICATION_STATUSES,
   MAX_DECISION_REASON_CHARACTERS,
   REVIEW_DECISIONS,
@@ -69,6 +70,13 @@ export type ReviewDecisionBody = z.infer<typeof reviewDecisionSchema>;
 export const reviewQueueQuerySchema = z.object({
   /** Only the two statuses the queue can hold; anything else is answered, not ignored. */
   status: z.enum(APPLICATION_STATUSES).optional(),
+  /**
+   * `office` is the counter's own half of the queue - the walk-ins an administrator filed. The filter
+   * is here because that work is done in a different order than the portal's: an office request is
+   * complete the moment it is submitted (the desk had the student in front of it), while a student's
+   * may still be corrected, so the two are triaged as two lists.
+   */
+  source: z.enum(APPLICATION_SOURCES).optional(),
   studentId: z.string().uuid().optional(),
   page: z.coerce.number().int().min(1).default(1),
   perPage: z.coerce.number().int().min(1).max(100).default(20),

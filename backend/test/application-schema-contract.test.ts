@@ -2,14 +2,24 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import {
+  ALL_CLUSTERS,
   ALLOWED_IMAGE_MIME_TYPES,
+  APPLICATION_INFORMATION_FIELDS,
   APPLICATION_STATUSES,
   APPLICATION_TEXT_LIMITS,
   APPLICATION_TYPES,
+  CLUSTERS_BY_TRACK,
+  CLUSTER_MESSAGE,
   DOCUMENT_TYPES,
+  GRADES,
+  GRADE_MESSAGE,
   MAX_DOCUMENT_BYTES,
   REVIEW_STATUSES,
+  TRACKS,
+  TRACK_MESSAGE,
   type ApplicationTextField,
+  type DocumentType,
+  isApplicationTextField,
 } from '@rh-sti/shared';
 import { describe, expect, it } from 'vitest';
 
@@ -48,9 +58,30 @@ function allowedValuesFor(constraintName: string): string[] {
   return [...line.matchAll(/'([^']*)'/g)].map((match) => match[1] ?? '');
 }
 
+/**
+ * The twelve this migration wrote, as a prefix of the shared list rather than a copy of it.
+ *
+ * `cancelled` arrived afterwards through `20261108000001_cancelled_status.ts`, and that file -
+ * not this one - is where the thirteenth value belongs: an applied migration records what ran.
+ * Reading a prefix instead of twelve literals is what lets a widening migration extend the
+ * vocabulary without anyone being tempted to edit the Phase 2 text to match.
+ * `cancelled-status-schema-contract.test.ts` holds the all-values side of the same contract.
+ */
+const PHASE_2_APPLICATION_STATUSES: readonly string[] = APPLICATION_STATUSES.slice(0, 12);
+
+/**
+ * The three document types this migration created, as a prefix of the shared list.
+ *
+ * `affidavit` arrived later through `20261123000004_affidavit_of_loss.ts`, which widens this very
+ * CHECK - and `affidavit-schema-contract.test.ts` ties that file to `DOCUMENT_TYPES`.
+ */
+const PHASE_2_DOCUMENT_TYPES: readonly DocumentType[] = DOCUMENT_TYPES.slice(0, 3);
+
 describe('applications schema matches the shared contract', () => {
-  it('id_applications_status_valid allows exactly APPLICATION_STATUSES', () => {
-    expect(allowedValuesFor('id_applications_status_valid')).toEqual([...APPLICATION_STATUSES]);
+  it('id_applications_status_valid allows exactly the Phase 2 vocabulary', () => {
+    expect(allowedValuesFor('id_applications_status_valid')).toEqual([
+      ...PHASE_2_APPLICATION_STATUSES,
+    ]);
   });
 
   it('id_applications_type_valid allows exactly APPLICATION_TYPES', () => {
@@ -68,8 +99,8 @@ describe('applications schema matches the shared contract', () => {
     }
   });
 
-  it('student_documents_type_valid allows exactly DOCUMENT_TYPES', () => {
-    expect(allowedValuesFor('student_documents_type_valid')).toEqual([...DOCUMENT_TYPES]);
+  it('student_documents_type_valid allows exactly the Phase 2 vocabulary', () => {
+    expect(allowedValuesFor('student_documents_type_valid')).toEqual([...PHASE_2_DOCUMENT_TYPES]);
   });
 
   it('student_documents_mime_valid allows exactly the formats the validator accepts', () => {
@@ -155,28 +186,43 @@ describe('applications schema matches the shared contract', () => {
 });
 
 /**
- * The information-field limits are the second half of the same idea, and they are checked
- * against behaviour rather than text wherever behaviour can reach: a schema that accepts
- * exactly `APPLICATION_TEXT_LIMITS[field]` characters and refuses one more is the schema the
- * form can trust. The textual guard exists for the case a passing test cannot show - a number
- * typed back in beside the constant, so the constant keeps changing without the schema doing
- * anything about it.
+ * The information fields are the second half of the same idea, and they are checked against
+ * behaviour rather than text wherever behaviour can reach: a schema that accepts exactly
+ * `APPLICATION_TEXT_LIMITS[field]` characters and refuses one more is the schema the form can
+ * trust. The textual guard exists for the case a passing test cannot show - a number typed back in
+ * beside the constant, so the constant keeps changing without the schema doing anything about it.
+ *
+ * The programme is the third half, and it works the other way round: a grade, a track and a cluster
+ * have no length to cap, they have a list to come from. So the numbers are pinned to
+ * `APPLICATION_TEXT_LIMITS` and the lists to `programmes.ts`, which is the module the dropdown
+ * renders. A schema allowed either of its own copies would accept what the form cannot offer, and
+ * print it.
  */
+
+/** The boxes a student types into; the rest of the information fields are chosen from a list. */
+const TYPED_INFORMATION_FIELDS: readonly ApplicationTextField[] =
+  APPLICATION_INFORMATION_FIELDS.flatMap((field) => (isApplicationTextField(field) ? [field] : []));
 
 function textOfLength(field: ApplicationTextField): string {
   return 'x'.repeat(APPLICATION_TEXT_LIMITS[field]);
 }
 
 describe('information limits come from the shared constants', () => {
+  it('offers the form every field it caps', () => {
+    // The loop below only proves anything if it still runs over the application's typed fields;
+    // a rename that leaves this list empty would otherwise turn the two tests green and mute.
+    expect(TYPED_INFORMATION_FIELDS).toEqual(['section', 'address']);
+  });
+
   it('accepts a text field at exactly its shared limit', () => {
-    for (const field of ['course', 'yearLevel', 'address'] as const) {
+    for (const field of TYPED_INFORMATION_FIELDS) {
       const result = createApplicationSchema.safeParse({ [field]: textOfLength(field) });
       expect(result.success, `${field} at ${APPLICATION_TEXT_LIMITS[field]}`).toBe(true);
     }
   });
 
   it('refuses a text field one character over its shared limit', () => {
-    for (const field of ['course', 'yearLevel', 'address'] as const) {
+    for (const field of TYPED_INFORMATION_FIELDS) {
       const result = createApplicationSchema.safeParse({ [field]: `${textOfLength(field)}y` });
       expect(result.success, field).toBe(false);
       if (result.success) continue;
@@ -202,7 +248,93 @@ describe('information limits come from the shared constants', () => {
 
     expect(calls.length).toBeGreaterThan(0);
     for (const argument of calls) {
-      expect(argument, argument).toMatch(/^APPLICATION_TEXT_LIMITS\.(course|yearLevel|address)$/u);
+      expect(argument, argument).toMatch(
+        new RegExp(`^APPLICATION_TEXT_LIMITS\\.(${TYPED_INFORMATION_FIELDS.join('|')})$`, 'u'),
+      );
     }
+  });
+});
+
+describe('the programme comes from the school lists', () => {
+  const schemaSource = readFileSync(
+    fileURLToPath(new URL('../src/modules/applications/schemas.ts', import.meta.url)),
+    'utf8',
+  );
+
+  /** `optionalChoice(<shared list>, <shared message>)` as the schema spells it. */
+  const choiceCalls = [
+    ...schemaSource.matchAll(/optionalChoice\(\s*([A-Z_]+)\s*,\s*([A-Z_]+)\s*\)/gu),
+  ].map((match) => [match[1], match[2]] as const);
+
+  it('asks each of the three questions of a shared list and its shared message', () => {
+    expect(choiceCalls).toEqual([
+      ['GRADES', 'GRADE_MESSAGE'],
+      ['TRACKS', 'TRACK_MESSAGE'],
+      ['ALL_CLUSTERS', 'CLUSTER_MESSAGE'],
+    ]);
+  });
+
+  it('names no programme of its own in the request schema', () => {
+    // The lists are the school's, so the schema may not carry a fourth one: a value it invented
+    // would be a value no dropdown offers and no card should print.
+    for (const value of [...GRADES, ...TRACKS, ...ALL_CLUSTERS]) {
+      expect(schemaSource, value).not.toContain(`'${value}'`);
+    }
+    for (const message of [GRADE_MESSAGE, TRACK_MESSAGE, CLUSTER_MESSAGE]) {
+      expect(schemaSource, message).not.toContain(`'${message}'`);
+    }
+  });
+
+  it('accepts every grade, every track and every cluster under the track that offers it', () => {
+    for (const grade of GRADES) {
+      expect(createApplicationSchema.safeParse({ grade }).success, grade).toBe(true);
+    }
+    for (const track of TRACKS) {
+      expect(createApplicationSchema.safeParse({ track }).success, track).toBe(true);
+    }
+    for (const [track, clusters] of Object.entries(CLUSTERS_BY_TRACK)) {
+      for (const cluster of clusters) {
+        expect(
+          createApplicationSchema.safeParse({ track, cluster }).success,
+          `${track} / ${cluster}`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it('refuses a value off the list, naming the field and the shared copy', () => {
+    const cases: readonly { readonly body: Record<string, string>; readonly path: string }[] = [
+      { body: { grade: 'Grade 13' }, path: 'grade' },
+      { body: { grade: 'ABM' }, path: 'grade' },
+      { body: { track: 'Tech Track' }, path: 'track' },
+      { body: { cluster: 'Criminology' }, path: 'cluster' },
+      // Each half is on a list; only the pair is not a programme the school offers.
+      { body: { track: 'Academic Track', cluster: 'Maritime' }, path: 'cluster' },
+      { body: { track: 'TechPro Track', cluster: 'Field Experience' }, path: 'cluster' },
+    ];
+
+    for (const { body, path } of cases) {
+      const result = createApplicationSchema.safeParse(body);
+      expect(result.success, JSON.stringify(body)).toBe(false);
+      if (result.success) continue;
+      expect(
+        result.error.issues.some((issue) => issue.path[0] === path),
+        JSON.stringify(body),
+      ).toBe(true);
+    }
+  });
+
+  it('takes a cluster on its own as an answer for the track already on the row', () => {
+    // A patch that corrects one box cannot see the other, so it is not the pair to judge; the
+    // student who picks a different cluster under a track they set last week is not at fault.
+    expect(createApplicationSchema.safeParse({ cluster: 'Maritime' }).success).toBe(true);
+  });
+
+  it('reads an empty choice as a cleared column, not as a value', () => {
+    expect(createApplicationSchema.parse({ grade: '', track: '', cluster: '' })).toMatchObject({
+      grade: null,
+      track: null,
+      cluster: null,
+    });
   });
 });

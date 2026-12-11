@@ -7,10 +7,16 @@ import { badRequest, payloadTooLarge, unprocessable } from '../../http/errors.js
 import { requireActor } from '../../http/request-context.js';
 import { parseBody, parseParams } from '../../http/validate.js';
 import { authenticate } from '../../middleware/authenticate.js';
+import { requireRole } from '../../middleware/require-role.js';
 import { resolveStudentScope } from '../../middleware/resolve-student-scope.js';
 import { applicationIdParamSchema } from '../applications/schemas.js';
+import { studentIdParamSchema } from '../students/schemas.js';
 import { noFileSuppliedError, type DocumentsService } from './service.js';
-import { documentIdParamSchema, uploadDocumentBodySchema } from './schemas.js';
+import {
+  documentIdParamSchema,
+  officeUploadBodySchema,
+  uploadDocumentBodySchema,
+} from './schemas.js';
 
 /**
  * Photo and signature upload, plus the only two ways their bytes are ever served.
@@ -31,7 +37,14 @@ const upload = multer({
   limits: { fileSize: MAX_DOCUMENT_BYTES, files: 1, fields: 4, fieldNameSize: 64 },
 });
 
-function uploadSingleField(field: string): RequestHandler {
+/**
+ * One file part, in memory, with the ceiling applied before the handler runs.
+ *
+ * Exported because the account's avatar is uploaded the same way and to the same limits, and a
+ * second copy of this error mapping is a second set of answers for one kind of request: the file
+ * that is too big must not be a 413 on one route and a 500 on another.
+ */
+export function uploadSingleField(field: string): RequestHandler {
   const handler = upload.single(field);
 
   return (request, response, next) => {
@@ -95,6 +108,44 @@ export function createDocumentsRouter(deps: DocumentsRouterDependencies): Router
 
       const metadata = await service.upload({
         actor: requireActor(request),
+        applicationId,
+        documentType: type,
+        bytes: file.buffer,
+      });
+
+      response.status(201).json({ document: metadata });
+    },
+  );
+
+  /**
+   * The card desk replacing the photo or the signature on a file it is about to print.
+   *
+   * A separate route, with `requireRole('admin')` written on it rather than inferred, because the
+   * two uploads are not the same action: the student path above is only ever allowed inside
+   * requirement 5's window, and this one exists to write after that window has closed. Giving the
+   * exception its own path is what keeps the student route's `resolveStudentScope` honest and means
+   * a forgotten middleware here fails closed instead of handing the exception to whoever asks.
+   *
+   * The student comes from the path and the application from the body; the service refuses the pair
+   * when the application belongs to somebody else, so a stale selection on the screen cannot attach
+   * one student's picture to another student's card.
+   */
+  router.post(
+    '/students/:studentId/documents',
+    authenticate,
+    requireRole('admin'),
+    uploadSingleField(DOCUMENT_UPLOAD_FIELD),
+    async (request, response) => {
+      const { studentId } = parseParams(request, studentIdParamSchema);
+
+      const file = request.file;
+      if (!file) throw noFileSuppliedError();
+
+      const { applicationId, type } = parseBody(request, officeUploadBodySchema);
+
+      const metadata = await service.uploadByOffice({
+        actor: requireActor(request),
+        studentId,
         applicationId,
         documentType: type,
         bytes: file.buffer,

@@ -1,13 +1,15 @@
 import {
+  AFFIDAVIT_MIME_TYPES,
   ALLOWED_IMAGE_MIME_TYPES,
   MAX_DOCUMENT_BYTES,
   MAX_IMAGE_PIXELS,
+  type AffidavitMimeType,
   type AllowedImageMimeType,
   type UploadableDocumentType,
 } from '@rh-sti/shared';
 
 /**
- * The client half of the photograph and signature checks (requirement 5: validate type,
+ * The client half of the photograph, signature and affidavit checks (requirement 5: validate type,
  * size and format).
  *
  * These functions exist to save a student a wasted round trip on a phone connection, and
@@ -22,10 +24,13 @@ import {
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const JPEG_START = [0xff, 0xd8, 0xff];
+/** `%PDF` - the four bytes that begin every PDF file, whatever its extension claims. */
+const PDF_START = [0x25, 0x50, 0x44, 0x46];
 
 export const DOCUMENT_KIND_LABELS: Record<UploadableDocumentType, string> = {
   photo: 'The photograph',
   signature: 'The signature',
+  affidavit: 'The affidavit of loss',
 };
 
 export type SelectionIssueCode = 'empty' | 'too_large' | 'not_image' | 'too_many_pixels';
@@ -64,10 +69,27 @@ export function sniffImageFormat(firstBytes: Uint8Array): AllowedImageMimeType |
 }
 
 /**
+ * What the affidavit slot accepts: the PDF a word processor or a scanner produces, or a picture
+ * of the signed page.
+ */
+export function sniffDocumentFormat(firstBytes: Uint8Array): AffidavitMimeType | null {
+  if (startsWith(firstBytes, PDF_START)) return 'application/pdf';
+  return sniffImageFormat(firstBytes);
+}
+
+/** The sentence a file that is not what this slot takes is refused with. */
+function refusedMessage(kind: UploadableDocumentType, label: string): string {
+  return kind === 'affidavit'
+    ? `${label} must be a PDF file, or a JPG or PNG scan of the signed page.`
+    : `${label} must be a JPG or PNG image taken from a camera or a scanner.`;
+}
+
+/**
  * A file that may be uploaded, or the reason it may not.
  *
  * Checked in the order a student would want to be told: nothing chosen, far too big (the
- * server will refuse the request before it even buffers the body), then not an image at all.
+ * server will refuse the request before it even buffers the body), then not a file this slot
+ * takes at all.
  */
 export function checkSelection(
   kind: UploadableDocumentType,
@@ -86,12 +108,14 @@ export function checkSelection(
     };
   }
 
-  const format = sniffImageFormat(probe.firstBytes);
-  if (format === null || !(ALLOWED_IMAGE_MIME_TYPES as readonly string[]).includes(format)) {
-    return {
-      code: 'not_image',
-      message: `${label} must be a JPG or PNG image taken from a camera or a scanner.`,
-    };
+  const isAffidavit = kind === 'affidavit';
+  const format = isAffidavit
+    ? sniffDocumentFormat(probe.firstBytes)
+    : sniffImageFormat(probe.firstBytes);
+  const accepted: readonly string[] = isAffidavit ? AFFIDAVIT_MIME_TYPES : ALLOWED_IMAGE_MIME_TYPES;
+
+  if (format === null || !accepted.includes(format)) {
+    return { code: 'not_image', message: refusedMessage(kind, label) };
   }
 
   return null;

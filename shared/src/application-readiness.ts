@@ -13,10 +13,9 @@ export type MissingItemCode = (typeof MISSING_ITEM_CODES)[number];
 export type ApplicationReadinessInput = {
   readonly hasStudentNumber: boolean;
   readonly hasFullName: boolean;
-  readonly hasCourseAndYear: boolean;
+  readonly hasProgramme: boolean;
   readonly hasAddress: boolean;
   readonly hasContactNumber: boolean;
-  readonly hasSchoolEmail: boolean;
   readonly hasPhotograph: boolean;
   readonly hasSignature: boolean;
 };
@@ -29,10 +28,9 @@ export type ApplicationReadiness = {
 const REQUIRED_INFORMATION_FIELDS: readonly (keyof ApplicationReadinessInput)[] = [
   'hasStudentNumber',
   'hasFullName',
-  'hasCourseAndYear',
+  'hasProgramme',
   'hasAddress',
   'hasContactNumber',
-  'hasSchoolEmail',
 ];
 
 export function computeApplicationReadiness(

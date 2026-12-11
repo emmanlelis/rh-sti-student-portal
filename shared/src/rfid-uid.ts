@@ -81,19 +81,47 @@ export function formatRfidUidForDisplay(uid: string, separator = '-'): string {
 }
 
 /**
- * Single state label for search results (requirements section 10). The assignment
- * row and the card inventory row are separate facts, so the derived label has to
- * consider both.
+ * Single state label for search results (requirements section 10). The assignment row and the card
+ * inventory row are separate facts, so the derived label considers both: the assignment, when there
+ * is one, is the statement about the student and wins; otherwise the card's own stock status speaks.
+ * The vocabulary is the one the two CHECK constraints list.
+ *
+ * `DISABLED` joined it on 2026-11-23, and it is a different thing from the word this function used to
+ * carry by mistake: `active`, `disabled` and `deactivated` once appeared here as statuses no row could
+ * hold, and were deleted. This `disabled` is a real `rfid_cards.stock_status` - a card a student is
+ * still named on, switched off - so it is a state of the plastic, not a state of the account.
  */
+export type RfidDisplayState =
+  | 'ACTIVE'
+  | 'DISABLED'
+  | 'UNASSIGNED'
+  | 'VISITOR_PASS'
+  | 'LOST'
+  | 'REPLACED'
+  | 'RETIRED'
+  | 'VOIDED';
+
 export function deriveRfidDisplayState(input: {
   assignmentStatus?: string | null;
   stockStatus?: string | null;
-}): 'ACTIVE' | 'DISABLED' | 'LOST' | 'REPLACED' | 'DEACTIVATED' | 'UNASSIGNED' {
-  const status = input.assignmentStatus ?? null;
-  if (status === 'active' || status === 'assigned') return 'ACTIVE';
-  if (status === 'lost') return 'LOST';
-  if (status === 'replaced') return 'REPLACED';
-  if (status === 'disabled') return 'DISABLED';
-  if (status === 'deactivated') return 'DEACTIVATED';
+}): RfidDisplayState {
+  const assignment = input.assignmentStatus ?? null;
+  if (assignment === 'assigned') return 'ACTIVE';
+  if (assignment === 'lost') return 'LOST';
+  if (assignment === 'replaced') return 'REPLACED';
+  if (assignment === 'retired') return 'RETIRED';
+
+  const stock = input.stockStatus ?? null;
+  if (stock === 'assigned') return 'ACTIVE';
+  // Switched off rather than gone: the student is still named on it, and the office can switch it
+  // back. Saying `ACTIVE` here would hide the one fact the office acted to record.
+  if (stock === 'disabled') return 'DISABLED';
+  // A pass is not an unassigned card: the register knows what the plastic is for even while nobody
+  // holds it, and a shelf of visitor passes drawn as `UNASSIGNED` would be the office lying to
+  // itself about stock it cannot hand to a student.
+  if (stock === 'visitor_pass') return 'VISITOR_PASS';
+  if (stock === 'lost') return 'LOST';
+  if (stock === 'retired') return 'RETIRED';
+  if (stock === 'voided') return 'VOIDED';
   return 'UNASSIGNED';
 }

@@ -36,6 +36,12 @@ const PASSWORD = 'Sup3rSecretPassphrase!';
 const REFRESH_TOKEN = 'rft_1a2b3c4d5e6f';
 const ACCESS_TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJqd3QifQ.signature';
 const AUTH_HEADER = `Bearer ${ACCESS_TOKEN}`;
+/**
+ * Shaped like a provisioned key - base64url of 32 random bytes, per campus/credentials.ts - and
+ * written out here rather than read from anywhere, so the assertion is about the header path and
+ * not about a reader that exists.
+ */
+const DEVICE_KEY = 'qT7Z2xk4mQ9vLb1Hn6Ws3Yd8Fh0Cp5Rt2Kv7Nx4Mq1E';
 
 describe('log redaction (requirement 17)', () => {
   it('redacts credentials in a pino-http request/response line', () => {
@@ -73,6 +79,30 @@ describe('log redaction (requirement 17)', () => {
     expect(parsed.res.headers.vary).toBe('Origin');
   });
 
+  it('redacts a gate reader credential on the tap request line', () => {
+    const line = logThroughRedaction({
+      req: {
+        method: 'POST',
+        url: '/api/v1/campus/scans',
+        headers: {
+          'x-device-id': 'gate-entrance-01',
+          'x-device-key': DEVICE_KEY,
+          'content-length': '26',
+        },
+      },
+    });
+
+    expect(line).not.toContain(DEVICE_KEY);
+
+    const parsed = JSON.parse(line) as { req: { headers: Record<string, string> } };
+    expect(parsed.req.headers['x-device-key']).toBe(REDACTED_SENTINEL);
+    // Node lowercases incoming header names, so this is the spelling that reaches the
+    // serialiser - and the device id stays readable, because a refusal log that cannot say
+    // which reader knocked is a log nobody can act on.
+    expect(parsed.req.headers['x-device-id']).toBe('gate-entrance-01');
+    expect(parsed.req.headers['content-length']).toBe('26');
+  });
+
   it('redacts a request body that was logged directly', () => {
     const parsed = JSON.parse(
       logThroughRedaction({
@@ -82,6 +112,17 @@ describe('log redaction (requirement 17)', () => {
 
     expect(parsed.body.password).toBe(REDACTED_SENTINEL);
     expect(parsed.body.email).toBe('juan@rh-sti.edu');
+  });
+
+  it('redacts the password beside a student-number credential all the same', () => {
+    const parsed = JSON.parse(
+      logThroughRedaction({ body: { identifier: '2026-00001', password: PASSWORD } }),
+    ) as { body: Record<string, string> };
+
+    expect(parsed.body.password).toBe(REDACTED_SENTINEL);
+    // A roster number is an identifier, not a secret, so it is deliberately not on the
+    // redaction list - which is exactly why the half beside it has to stay on it.
+    expect(parsed.body.identifier).toBe('2026-00001');
   });
 
   it('redacts password fields at the top level of a logged object', () => {

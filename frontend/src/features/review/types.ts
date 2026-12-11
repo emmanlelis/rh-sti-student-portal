@@ -1,4 +1,5 @@
 import type {
+  ApplicationSource,
   ApplicationStatus,
   ApplicationType,
   ReviewDecision,
@@ -6,6 +7,7 @@ import type {
   ReviewStatus,
 } from '@rh-sti/shared';
 
+import type { WireProfilePhoto } from '../accounts/types';
 import type { WireReviewSummary } from '../applications/types';
 
 /** The review queue and the decision request, as the API returns and accepts them. */
@@ -17,9 +19,26 @@ export type WireQueueItem = {
   readonly studentNumber: string;
   /** Null when the student row is gone; the queue still has to show the application. */
   readonly accountStatus: string | null;
+  /**
+   * Which door the request came through, and the reason a row can be in this queue with
+   * `accountStatus` null.
+   *
+   * `office` is the counter's own filing for a walk-in, so the verified-account rule that governs a
+   * portal request has no account to read. The reviewer sees it as a tag and the queue offers it as a
+   * filter; the server's gates, not this row, decide what it excuses.
+   */
+  readonly source: ApplicationSource;
   readonly fullName: string;
-  readonly course: string | null;
-  readonly yearLevel: string | null;
+  readonly grade: string | null;
+  readonly track: string | null;
+  /**
+   * The picture the student set on their own profile, or null - the same avatar the roster row wears.
+   *
+   * Not the photograph the card is printed from, which is an application document and a different read.
+   * A walk-in typed in at the counter has never signed in, let alone chosen a picture, so null is a
+   * normal answer here and the row has to render it as one.
+   */
+  readonly profilePhoto: WireProfilePhoto | null;
   readonly type: ApplicationType;
   readonly status: ApplicationStatus;
   readonly submittedAt: string | null;

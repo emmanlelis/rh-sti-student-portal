@@ -19,6 +19,15 @@ export type UserRow = {
   readonly isActive: boolean;
   readonly lastLoginAt: Date | null;
   readonly createdAt: Date;
+  /**
+   * Whether a second factor guards this login - the fact the sign-in form and every read surface need.
+   *
+   * The secret itself is deliberately absent. `findByEmail`/`findById` select the whole row, so this is
+   * derived from the confirmation timestamp rather than carried: one boolean is what answers "must we ask
+   * for a code", and a repository whose user row holds a key is a repository whose every caller has to
+   * remember not to serialise it.
+   */
+  readonly totpEnabled: boolean;
 };
 
 export type NewUserInput = {
@@ -37,6 +46,7 @@ type UserDbRow = {
   is_active: boolean;
   last_login_at: Date | null;
   created_at: Date;
+  totp_enabled_at?: Date | string | null;
 };
 
 function toUser(row: UserDbRow): UserRow {
@@ -49,6 +59,7 @@ function toUser(row: UserDbRow): UserRow {
     isActive: row.is_active,
     lastLoginAt: row.last_login_at,
     createdAt: row.created_at,
+    totpEnabled: row.totp_enabled_at !== null && row.totp_enabled_at !== undefined,
   };
 }
 
@@ -61,6 +72,11 @@ export interface UsersRepository {
   setPasswordHash(userId: string, passwordHash: string): Promise<void>;
   recordSuccessfulLogin(userId: string): Promise<void>;
   countByRole(role: UserRole): Promise<number>;
+  /** The authenticator key, or null. The only read in the codebase allowed to name this column. */
+  findTotpSecret(userId: string): Promise<string | null>;
+  /** Binds and confirms in one statement, which is what `users_totp_binding_coherent` requires. */
+  bindTotp(userId: string, secret: string): Promise<void>;
+  clearTotp(userId: string): Promise<void>;
 }
 
 export function createUsersRepository(db: Knex): UsersRepository {
@@ -105,6 +121,29 @@ export function createUsersRepository(db: Knex): UsersRepository {
         .count('id as count')
         .first<{ count: string | number }>();
       return Number(result?.count ?? 0);
+    },
+
+    /**
+     * The key, read one column at a time.
+     *
+     * `live(db)` is reused rather than a bare `db('users')` so that a soft-deleted login cannot be
+     * offered a second factor it will never be asked for; the delete is the account's, not the secret's.
+     */
+    async findTotpSecret(userId) {
+      const row = await live(db)
+        .where({ id: userId })
+        .first<{ totp_secret: string | null }>('totp_secret');
+      return row?.totp_secret ?? null;
+    },
+
+    async bindTotp(userId, secret) {
+      await db('users')
+        .update({ totp_secret: secret, totp_enabled_at: db.fn.now() })
+        .where({ id: userId });
+    },
+
+    async clearTotp(userId) {
+      await db('users').update({ totp_secret: null, totp_enabled_at: null }).where({ id: userId });
     },
   };
 }

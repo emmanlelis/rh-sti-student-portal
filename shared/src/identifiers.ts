@@ -9,10 +9,13 @@ import { MAX_UID_HEX_LENGTH, MIN_UID_HEX_LENGTH, normalizeRfidUid } from './rfid
  */
 export const STUDENT_NUMBER_PATTERN = /^\d{4}-\d{5}$/;
 
+/** Named so a form that checks the shape shows the API's sentence rather than a paraphrase. */
+export const STUDENT_NUMBER_MESSAGE = 'Use the format YYYY-NNNNN, for example 2026-00001.';
+
 export const studentNumberSchema = z
   .string()
   .trim()
-  .regex(STUDENT_NUMBER_PATTERN, 'Use the format YYYY-NNNNN, for example 2026-00001.');
+  .regex(STUDENT_NUMBER_PATTERN, STUDENT_NUMBER_MESSAGE);
 
 export const uidSchema = z
   .string()
@@ -28,6 +31,25 @@ export const uidSchema = z
 
 export const RFID_UID_MIN_LENGTH = MIN_UID_HEX_LENGTH;
 export const RFID_UID_MAX_LENGTH = MAX_UID_HEX_LENGTH;
+
+/**
+ * A Learner Reference Number, as the school types it: twelve digits and nothing else.
+ *
+ * The reference card's is `107949150106`. Spaces and hyphens are refused rather than stripped,
+ * because a number copied from a form that used them prints a twelve-digit box with a gap in the
+ * middle, and the desk finds that out on the card rather than here. The card desk validates against
+ * this while typing and the database refuses it again on the way in
+ * (`id_records_lrn_shape`), so the same rule cannot be met by one and broken by the other.
+ */
+export const LRN_DIGITS = 12;
+export const LRN_PATTERN = /^\d{12}$/;
+export const LRN_MESSAGE = 'An LRN is twelve digits, with no spaces or dashes.';
+
+export function isLrn(value: string): boolean {
+  return LRN_PATTERN.test(value.trim());
+}
+
+export const lrnSchema = z.string().trim().regex(LRN_PATTERN, LRN_MESSAGE);
 
 export const emailSchema = z.email().toLowerCase();
 

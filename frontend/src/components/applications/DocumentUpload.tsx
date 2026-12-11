@@ -8,13 +8,15 @@ import {
   DOCUMENT_KIND_LABELS,
   checkDimensions,
   checkSelection,
+  sniffDocumentFormat,
 } from '../../features/applications/document-selection';
 import { useUploadDocument } from '../../features/applications/use-application-form';
+import { useUploadOfficeDocument } from '../../features/applications/use-office-documents';
 import type { WireDocumentMetadata } from '../../features/applications/types';
 import { DocumentImage } from './DocumentImage';
 
 /**
- * Choosing, previewing and sending one photograph or signature.
+ * Choosing, previewing and sending one photograph, signature or affidavit of loss.
  *
  * The bytes still have to survive the server's judgement - a browser is not a trustworthy
  * witness about its own files - so what happens here is the same check the API runs, one step
@@ -23,9 +25,12 @@ import { DocumentImage } from './DocumentImage';
  * without being read and a renamed GIF is refused without being uploaded.
  *
  * Two things this component owns that a plain `<input>` does not give you. The preview is the
- * student's own file before it leaves the device, which is what "preview and replace" means;
- * and the progress is real, which is only possible because the upload goes through
- * XMLHttpRequest.
+ * file about to be sent, which is what "preview and replace" means; and the progress is real,
+ * which is only possible because the upload goes through XMLHttpRequest.
+ *
+ * Passing `officeStudentId` sends the same bytes to the card desk's route instead of the
+ * student's, which is the whole difference between the two: the checks here, the storage and the
+ * versioned row are shared, and the office's window on them is the one the backend opens.
  */
 
 /** Enough bytes to tell PNG, JPEG, GIF and SVG apart. Not the file: a header, read once. */
@@ -37,6 +42,23 @@ const CHOICE_COPY: Record<UploadableDocumentType, { label: string; replace: stri
     label: 'Choose a scanned signature',
     replace: 'Replace the signature',
   },
+  affidavit: {
+    label: 'Choose the affidavit of loss',
+    replace: 'Replace the affidavit of loss',
+  },
+};
+
+/** What each slot's picker offers. The bytes still decide once the file is chosen. */
+const ACCEPTS: Record<UploadableDocumentType, string> = {
+  photo: 'image/jpeg,image/png',
+  signature: 'image/jpeg,image/png',
+  affidavit: 'application/pdf,image/jpeg,image/png',
+};
+
+const FORMAT_HINT: Record<UploadableDocumentType, string> = {
+  photo: 'JPG or PNG',
+  signature: 'JPG or PNG',
+  affidavit: 'PDF, JPG or PNG',
 };
 
 function sentenceFor(error: unknown): string {
@@ -51,16 +73,37 @@ export function DocumentUpload({
   applicationId,
   kind,
   document,
+  officeStudentId,
+  picker = true,
 }: {
   applicationId: string | undefined;
   kind: UploadableDocumentType;
   document: WireDocumentMetadata | null;
+  /** Present when the card desk is replacing the picture on a card it is about to print. */
+  officeStudentId?: string;
+  /**
+   * Offer the file picker and the format line beside it.
+   *
+   * Off on the print desk, which ruled on 2026-11-23 that a picture is filed from ID applications or the
+   * counter form and the desk only ever works with what is already on file. The upload path stays wired
+   * - a page that passes no `picker` still sends through the same route.
+   */
+  picker?: boolean;
 }): ReactNode {
-  const upload = useUploadDocument(applicationId);
+  // Both mutations exist on every render - a hook cannot be chosen conditionally - and one of
+  // them is the one this instance is allowed to call. The other never sees a request, because the
+  // switch below is what `press` goes through.
+  const studentUpload = useUploadDocument(
+    officeStudentId === undefined ? applicationId : undefined,
+  );
+  const officeUpload = useUploadOfficeDocument(officeStudentId, applicationId);
+  const upload = officeStudentId === undefined ? studentUpload : officeUpload;
+
   const label = DOCUMENT_KIND_LABELS[kind];
 
   // The student's own file, before the server has it. Null means "show what is stored".
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewIsPdf, setPreviewIsPdf] = useState(false);
   const [fraction, setFraction] = useState<number | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [uploadedVersion, setUploadedVersion] = useState<number | null>(null);
@@ -98,25 +141,30 @@ export function DocumentUpload({
 
     // The dimensions come from decoding, not from a header a browser will not hand over. Bytes
     // that will not decode are the server's problem to name, so they are sent rather than
-    // refused here.
-    let dimensions: { width: number; height: number } | null;
-    try {
-      const bitmap = await createImageBitmap(file);
-      dimensions = { width: bitmap.width, height: bitmap.height };
-      bitmap.close();
-    } catch {
-      dimensions = null;
-    }
+    // refused here. A PDF has no pixels to count and no bitmap to draw, so it skips this step.
+    const isPdf = sniffDocumentFormat(head) === 'application/pdf';
 
-    if (dimensions) {
-      const tooBig = checkDimensions(kind, dimensions.width, dimensions.height);
-      if (tooBig) {
-        setFraction(null);
-        setProblem(tooBig.message);
-        return;
+    if (!isPdf) {
+      let dimensions: { width: number; height: number } | null;
+      try {
+        const bitmap = await createImageBitmap(file);
+        dimensions = { width: bitmap.width, height: bitmap.height };
+        bitmap.close();
+      } catch {
+        dimensions = null;
+      }
+
+      if (dimensions) {
+        const tooBig = checkDimensions(kind, dimensions.width, dimensions.height);
+        if (tooBig) {
+          setFraction(null);
+          setProblem(tooBig.message);
+          return;
+        }
       }
     }
 
+    setPreviewIsPdf(isPdf);
     setPreviewUrl(URL.createObjectURL(file));
 
     upload.mutate(
@@ -145,16 +193,27 @@ export function DocumentUpload({
           <figcaption className="text-sm font-semibold text-ink">
             {label} - on your device, not yet on file
           </figcaption>
-          <img
-            src={previewUrl}
-            alt={`Preview of ${label}`}
-            className={`max-h-72 w-full rounded-md border border-hairline bg-surface-muted ${
-              kind === 'photo' ? 'object-cover' : 'object-contain'
-            }`}
-          />
+          {previewIsPdf ? (
+            <a
+              href={previewUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="w-fit rounded-md border border-brand-100 bg-surface px-4 py-2 text-sm font-semibold text-brand-700 transition-colors hover:bg-brand-50"
+            >
+              Open the PDF before sending it
+            </a>
+          ) : (
+            <img
+              src={previewUrl}
+              alt={`Preview of ${label}`}
+              className={`max-h-72 w-full rounded-md border border-hairline bg-surface-muted ${
+                kind === 'photo' ? 'object-cover' : 'object-contain'
+              }`}
+            />
+          )}
         </figure>
       ) : (
-        <DocumentImage document={document} kind={kind} />
+        <DocumentImage document={document} kind={kind} showMeta={picker} />
       )}
 
       {fraction !== null ? (
@@ -176,29 +235,32 @@ export function DocumentUpload({
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-3">
-        <input
-          id={inputId}
-          type="file"
-          // The picker offers what the API will take; the bytes still decide. No `capture`
-          // attribute: a student with a saved photo should not be forced to open a camera.
-          accept="image/jpeg,image/png"
-          onChange={(event) => void choose(event)}
-          disabled={busy}
-          className="sr-only"
-        />
-        <label
-          htmlFor={inputId}
-          className={`cursor-pointer rounded-md border border-brand-100 bg-surface px-4 py-2 text-sm font-semibold text-brand-700 transition-colors hover:bg-brand-50 ${
-            busy ? 'cursor-not-allowed opacity-60' : ''
-          }`}
-        >
-          {busy ? 'Uploading...' : document ? copy.replace : copy.label}
-        </label>
-        <p className="text-xs text-ink-muted">
-          JPG or PNG, up to {MAX_DOCUMENT_BYTES_DESCRIPTION}.
-        </p>
-      </div>
+      {/* The button, its hidden input and the format line beside it - all one offer, so all one gate. */}
+      {picker ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <input
+            id={inputId}
+            type="file"
+            // The picker offers what the API will take; the bytes still decide. No `capture`
+            // attribute: a student with a saved photo should not be forced to open a camera.
+            accept={ACCEPTS[kind]}
+            onChange={(event) => void choose(event)}
+            disabled={busy}
+            className="sr-only"
+          />
+          <label
+            htmlFor={inputId}
+            className={`cursor-pointer rounded-md border border-brand-100 bg-surface px-4 py-2 text-sm font-semibold text-brand-700 transition-colors hover:bg-brand-50 ${
+              busy ? 'cursor-not-allowed opacity-60' : ''
+            }`}
+          >
+            {busy ? 'Uploading...' : document ? copy.replace : copy.label}
+          </label>
+          <p className="text-xs text-ink-muted">
+            {FORMAT_HINT[kind]}, up to {MAX_DOCUMENT_BYTES_DESCRIPTION}.
+          </p>
+        </div>
+      ) : null}
 
       {problem ? (
         <p

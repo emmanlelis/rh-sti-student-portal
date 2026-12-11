@@ -27,12 +27,20 @@ export function WelcomePage(): ReactNode {
           Online ID applications, administrator verification, printing and RFID card management for
           RH-STI students.
         </p>
-        <Link
-          to="/login"
-          className="mt-4 inline-flex rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-700"
-        >
-          Sign in
-        </Link>
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <Link
+            to="/login"
+            className="inline-flex rounded-md bg-brand-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-700"
+          >
+            Sign in
+          </Link>
+          <Link
+            to="/register"
+            className="inline-flex rounded-md border border-brand-100 bg-surface px-4 py-2 text-sm font-semibold text-brand-700 transition-colors hover:bg-brand-50"
+          >
+            Create a student account
+          </Link>
+        </div>
       </section>
 
       <SystemStatusCard />
@@ -72,25 +80,27 @@ export function WelcomePage(): ReactNode {
         </h2>
         <ul className="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
           <li className="rounded-md bg-surface-muted p-3">
-            <p className="font-semibold text-ink">Working</p>
+            <p className="font-semibold text-ink">Available in this build</p>
             <p className="mt-1 text-ink-muted">
-              Sign-in for students and administrators, the application form with photograph and
-              signature uploads, the review queue with a verdict per part of an application, and the
-              status history behind every decision.
+              Student and administrator sign-in, ID applications with photograph and signature
+              uploads, application review, card printing, RFID management, visitor registration and
+              campus gate monitoring.
             </p>
           </li>
           <li className="rounded-md bg-surface-muted p-3">
             <p className="font-semibold text-ink">Needs setup</p>
             <p className="mt-1 text-ink-muted">
               PostgreSQL 16, then <code className="text-ink">npm run db:migrate</code> and{' '}
-              <code className="text-ink">npm run db:create-admin</code>.
+              <code className="text-ink">npm run db:provision-admin</code>, which creates the first
+              administrator at a prompted, masked password.
             </p>
           </li>
           <li className="rounded-md bg-surface-muted p-3">
-            <p className="font-semibold text-ink">Not built yet</p>
+            <p className="font-semibold text-ink">Verification still in progress</p>
             <p className="mt-1 text-ink-muted">
-              RFID assignment, card printing and replacement requests - so no physical ID exists at
-              the end of this build.
+              Some workflows still require end-to-end verification, including physical card
+              printing, campus reader reliability and production deployment. This build is currently
+              running in a development environment.
             </p>
           </li>
         </ul>

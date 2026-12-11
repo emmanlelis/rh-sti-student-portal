@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { resolve, sep } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { z } from 'zod';
@@ -10,9 +11,72 @@ import { z } from 'zod';
  * instead of surfacing as an undefined deep inside a request handler.
  */
 
-const envPath = fileURLToPath(new URL('../../.env', import.meta.url));
+/**
+ * The backend package root, found by walking up until the manifest says so.
+ *
+ * This file is imported from two places at two different depths. Under `tsx` it is
+ * `backend/src/config/env.ts`, where `../../` is `backend/`. tsup then emits a single flat
+ * `backend/dist/server.js` with these same expressions inlined, and from there `../../` is the
+ * repository root - so the built process reads the wrong `.env` and, worse, puts a relative
+ * `STORAGE_DIR` outside the backend tree. Measured in the shipped bundle: `new URL("../../", …)`
+ * resolves to the repository root while the sources resolve the same text to `backend/`.
+ *
+ * Asking the filesystem which directory declares itself to be `@rh-sti/backend` is correct from
+ * either depth, and stays correct if the bundler's output layout changes under us.
+ */
+function findPackageRoot(): string {
+  let directory = dirname(fileURLToPath(import.meta.url));
 
+  for (;;) {
+    const manifest = join(directory, 'package.json');
+    if (existsSync(manifest) && manifestNamesBackend(manifest)) return directory;
+
+    const parent = dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+
+  // No guess. Every value hung off this path is a place student files are written or a config file
+  // is read from, so an answer that is merely plausible is the failure mode this whole function
+  // exists to avoid.
+  throw new Error(
+    'Cannot locate the backend package root: no ancestor package.json names @rh-sti/backend.',
+  );
+}
+
+function manifestNamesBackend(manifestPath: string): boolean {
+  try {
+    return JSON.parse(readFileSync(manifestPath, 'utf8')).name === '@rh-sti/backend';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Package root of the backend. Defaults that must not depend on the process working directory - and
+ * the development `.env` below - hang off this.
+ */
+export const backendRoot = findPackageRoot();
+
+const envPath = join(backendRoot, '.env');
+
+/**
+ * Reads `backend/.env`, which is the developer's file, and skips it entirely in production.
+ *
+ * The skip is the point. A production process is configured by the environment its launcher hands
+ * it (`node --env-file=C:\rh-sti\prod\production.env`, a service manager, a shell that dot-sourced
+ * `deploy/prod-env.ps1`) - all of which land in `process.env` before this module runs. This loader
+ * never overwrites a key that is already set, so the two mechanisms do not fight; what they would
+ * otherwise do is collaborate on a half-written production file. Omit one line from it - most easily
+ * `STORAGE_DIR`, since the development value is a relative path that looks harmless - and the missing
+ * key is quietly filled from `backend/.env`, which points at `rh_sti_id_fresh` and
+ * `storage/uploads-fresh`. A production API writing student photos into the development upload tree
+ * is not a failure anyone notices on the day it happens, so production does not read that file at
+ * all: a key that is genuinely missing now fails in `EnvSchema` instead.
+ */
 function loadLocalEnvFile(): void {
+  if (process.env.NODE_ENV === 'production') return;
+
   try {
     // Node's built-in loader; existing process environment always wins, so real
     // env vars (CI, container) are never shadowed by a stale .env file.
@@ -72,29 +136,35 @@ const EnvSchema = z.object({
     .optional(),
 
   /**
-   * Sign-in and registration attempts allowed per client address before the throttle
-   * bites. 10 per 15 minutes is generous for someone who mistypes twice and far too
-   * few for a guessing run; a test suite raises it rather than special-casing the code.
+   * Password attempts allowed per client address before the throttle bites, shared by sign-in and
+   * registration because a guessing run alternates those doors and one counter per door would double its
+   * budget. 20 per 15 minutes is roughly what a morning of sign-ins and mistypes costs an office; it is
+   * still far too few for a run at argon2-hashed passwords. A test suite raises it rather than
+   * special-casing the code.
    */
-  LOGIN_ATTEMPTS_PER_WINDOW: z.coerce.number().int().min(1).max(100_000).default(10),
+  LOGIN_ATTEMPTS_PER_WINDOW: z.coerce.number().int().min(1).max(100_000).default(20),
 
   /**
-   * Credentials consumed only by `npm run db:create-admin`. They stay in this schema so
-   * a mistyped email or a weak password fails at boot of that script instead of
-   * surfacing as a database CHECK violation.
+   * The second factor's own budget, deliberately not paid out of the password's.
+   *
+   * An administrator with a device spends one hit on each half of a sign-in, so a single shared counter
+   * made the strongest credential the most expensive one to use and the first to lock the office out. The
+   * six digits still need a ceiling - three window values are live out of a million, so ten refusals per
+   * quarter hour is a futile guessing run - but it is a different attacker's problem than a guessed
+   * password, and counting them together charged the honest one for both.
    */
-  ADMIN_EMAIL: z.email().toLowerCase().optional(),
-  ADMIN_PASSWORD: z
-    .string()
-    .min(12, 'ADMIN_PASSWORD must be at least 12 characters.')
-    .max(200, 'ADMIN_PASSWORD is too long.')
-    .optional(),
-  ADMIN_FULL_NAME: z
-    .string()
-    .trim()
-    .min(1, 'ADMIN_FULL_NAME must not be blank.')
-    .max(80)
-    .optional(),
+  TOTP_VERIFY_ATTEMPTS_PER_WINDOW: z.coerce.number().int().min(1).max(100_000).default(10),
+
+  /**
+   * Taps one reader may report per minute.
+   *
+   * The budget is per device rather than per address because the two doors share one switch and one
+   * address: an address counter would let a busy entrance spend the exit's allowance. 120 is two taps a
+   * second, which is more than a queue moving at a walk, so a real gate never meets it while a script
+   * spraying keys at one header does. A test suite or a busy first day raises it rather than
+   * special-casing the code.
+   */
+  CAMPUS_SCAN_ATTEMPTS_PER_WINDOW: z.coerce.number().int().min(1).max(100_000).default(120),
 
   /**
    * Private directory for student photos and signatures. A relative value resolves
@@ -146,9 +216,6 @@ export const cookieIsSecure: boolean =
 
 export const accessTokenTtlSeconds: number = env.ACCESS_TOKEN_TTL_SECONDS;
 export const refreshTokenTtlMs: number = env.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000;
-
-/** Package root of the backend; defaults that must not depend on the process cwd hang off this. */
-export const backendRoot = fileURLToPath(new URL('../../', import.meta.url));
 
 function isWithin(candidate: string, directory: string): boolean {
   const normalizedDirectory = resolve(directory);
