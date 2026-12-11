@@ -7,6 +7,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:student": "tsc --noEmit && vite build --mode student",
+    "build:admin": "tsc --noEmit && vite build --mode admin",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview"
   },

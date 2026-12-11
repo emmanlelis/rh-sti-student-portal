@@ -42,6 +42,13 @@ const AUTH_HEADER = `Bearer ${ACCESS_TOKEN}`;
  * not about a reader that exists.
  */
 const DEVICE_KEY = 'qT7Z2xk4mQ9vLb1Hn6Ws3Yd8Fh0Cp5Rt2Kv7Nx4Mq1E';
+/**
+ * The shape of an AWS access key id and its secret (both invented). The bucket provider is the
+ * first code in this backend that carries a long-lived cloud credential, and the debugging move
+ * that follows a rejected upload is to log the configuration that was handed to the client.
+ */
+const ACCESS_KEY_ID = 'AKIAIOSFODNN7EXAMPLE';
+const SECRET_ACCESS_KEY = 'wJalrXUtnFEMI-K7MDENG-bPxRfiCYEXAMPLEKEY';
 
 describe('log redaction (requirement 17)', () => {
   it('redacts credentials in a pino-http request/response line', () => {
@@ -157,6 +164,32 @@ describe('log redaction (requirement 17)', () => {
     expect(line).not.toContain(PASSWORD);
     // The id stays visible - this is what makes the reuse-detection trail usable.
     expect(line).toContain('8f14e45f-ceea-467a-9c1f-2f4b0d5a1e77');
+  });
+
+  it('redacts an object-storage credential pair, beside or under the object logged', () => {
+    const line = logThroughRedaction({
+      bucket: 'rh-sti-documents',
+      accessKeyId: ACCESS_KEY_ID,
+      secretAccessKey: SECRET_ACCESS_KEY,
+      request: { secretAccessKey: SECRET_ACCESS_KEY, bucket: 'rh-sti-documents' },
+    });
+
+    expect(line).not.toContain(SECRET_ACCESS_KEY);
+    expect(line).not.toContain(ACCESS_KEY_ID);
+
+    const parsed = JSON.parse(line) as {
+      bucket: string;
+      accessKeyId: string;
+      secretAccessKey: string;
+      request: Record<string, string>;
+    };
+    expect(parsed.accessKeyId).toBe(REDACTED_SENTINEL);
+    expect(parsed.secretAccessKey).toBe(REDACTED_SENTINEL);
+    expect(parsed.request.secretAccessKey).toBe(REDACTED_SENTINEL);
+    // A bucket name is not a secret, and a log that cannot say which bucket refused an
+    // upload is a log that makes the incident harder to close.
+    expect(parsed.bucket).toBe('rh-sti-documents');
+    expect(parsed.request.bucket).toBe('rh-sti-documents');
   });
 
   it('documents the one-level wildcard limit rather than pretending it is deep', () => {

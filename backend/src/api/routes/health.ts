@@ -1,8 +1,8 @@
 import { Router } from 'express';
 
-import { env, storageRoot } from '../../config/env.js';
+import { env } from '../../config/env.js';
 import { probeDatabase } from '../../db/connection.js';
-import { probeStorageRoot } from '../../services/storage/local-disk.js';
+import { probeStorage } from '../../services/storage/index.js';
 
 export const healthRouter = Router();
 
@@ -27,27 +27,28 @@ healthRouter.get('/', (_request, response) => {
  * because PostgreSQL is still being installed or is temporarily unreachable.
  *
  * Storage is a second dependency with the same failure shape: the process is fine, but an
- * unwritable directory means every photo upload fails. Reporting it here is what turns
- * "the students cannot submit" into a line in the log instead of a mystery.
+ * unwritable directory - or a bucket the credentials cannot reach - means every photo upload
+ * fails. Reporting it here is what turns "the students cannot submit" into a line in the log
+ * instead of a mystery. Which of the two is probed follows `STORAGE_PROVIDER`, so the hint
+ * names the thing that is actually in use.
  */
 healthRouter.get('/ready', async (_request, response) => {
-  const [probe, storage] = await Promise.all([probeDatabase(), probeStorageRoot(storageRoot)]);
+  const [probe, storage] = await Promise.all([probeDatabase(), probeStorage()]);
 
-  const ready = probe.status === 'ok' && storage === 'ok';
+  const ready = probe.status === 'ok' && storage.status === 'ok';
 
-  // One `hint` key, so a fresh install with no DATABASE_URL *and* an unwritable storage
+  // One `hint` key, so a fresh install with no DATABASE_URL *and* an unusable storage
   // directory reports both problems instead of whichever spread happened to come last.
   const hints: string[] = [];
   if (probe.status === 'not_configured') {
     hints.push('Set DATABASE_URL in backend/.env, then run npm run db:migrate.');
   }
-  if (storage === 'missing') hints.push(`STORAGE_DIR does not exist: ${storageRoot}`);
-  if (storage === 'not_writable') hints.push(`STORAGE_DIR is not writable: ${storageRoot}`);
+  if (storage.hint) hints.push(storage.hint);
 
   const body = {
     status: ready ? 'ready' : 'not_ready',
     database: probe.status,
-    storage,
+    storage: storage.status,
     latencyMs: 'latencyMs' in probe ? probe.latencyMs : null,
     ...(probe.status === 'down' ? { databaseCode: probe.code } : {}),
     ...(hints.length > 0 ? { hint: hints.join(' ') } : {}),

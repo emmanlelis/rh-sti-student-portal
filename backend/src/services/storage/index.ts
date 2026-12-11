@@ -1,5 +1,6 @@
-import { storageRoot } from '../../config/env.js';
-import { createLocalDiskStorage } from './local-disk.js';
+import { storageRoot, storageSettings } from '../../config/env.js';
+import { createLocalDiskStorage, probeStorageRoot } from './local-disk.js';
+import { createS3Storage, type S3StorageProvider } from './s3.js';
 import type { StorageKey, StorageProvider } from './provider.js';
 
 /**
@@ -43,5 +44,53 @@ export function profilePhotoStorageKey(photoId: string, extension: string): Stor
 }
 
 export function createStorageProvider(): StorageProvider {
+  if (storageSettings.kind === 's3') return createS3Storage(storageSettings.s3);
   return createLocalDiskStorage({ root: storageRoot });
+}
+
+/** What `/health/ready` reports about stored bytes: one of three states and one hint. */
+export type StorageProbe = {
+  readonly status: 'ok' | 'missing' | 'not_writable';
+  readonly hint: string | null;
+};
+
+/**
+ * Readiness of whichever provider this process was configured with.
+ *
+ * The disk branch asks whether a directory is writable; the bucket branch asks whether the
+ * credentials reach it. Both answers mean the same thing to the caller - an upload would fail
+ * right now - but the hint has to name the thing the operator can actually change. Setting
+ * `STORAGE_PROVIDER=s3` and still probing `STORAGE_DIR` would report a directory nobody uses
+ * and stay silent about a bucket that does not exist.
+ *
+ * Built once and kept: an `S3Client` owns a connection pool, and this runs on every readiness
+ * poll an orchestrator makes.
+ */
+let probeProvider: S3StorageProvider | null = null;
+
+export async function probeStorage(): Promise<StorageProbe> {
+  if (storageSettings.kind !== 's3') {
+    const state = await probeStorageRoot(storageRoot);
+    return {
+      status: state,
+      hint:
+        state === 'ok'
+          ? null
+          : `STORAGE_DIR ${state === 'missing' ? 'does not exist' : 'is not writable'}: ${storageRoot}`,
+    };
+  }
+
+  probeProvider ??= createS3Storage(storageSettings.s3);
+  const bucket = storageSettings.s3.bucket;
+  const state = await probeProvider.probe();
+
+  return {
+    status: state,
+    hint:
+      state === 'ok'
+        ? null
+        : state === 'missing'
+          ? `S3_BUCKET "${bucket}" was not found. Check the bucket name against the project it lives in.`
+          : `S3 bucket "${bucket}" is not usable with this configuration. Check S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY and S3_ENDPOINT_URL.`,
+  };
 }

@@ -26,7 +26,10 @@ export const REDACTED_SENTINEL = '[redacted]';
  * - `req.headers["x-device-key"]` covers the gate reader's credential, which pino-http
  *   serialises with every other header on a scan request. Node lowercases incoming
  *   header names, so the path is the hyphenated lowercase spelling - and every tap the
- *   gate takes is one more line carrying it.
+ *   gate takes is one more line carrying it;
+ * - `accessKeyId` / `secretAccessKey` cover the object-storage pair, which is the shape the
+ *   AWS SDK's own error objects and any logged client configuration use. A storage debugging
+ *   session is exactly when someone logs "the config I passed", and that config is a key.
  *
  * fast-redact wildcards reach only one level deep, so a secret nested further down
  * is not covered - which is another reason handlers must log ids, not objects.
@@ -44,11 +47,15 @@ export const LOG_REDACT_PATHS: readonly string[] = [
   'authorization',
   'cookie',
   'set-cookie',
+  'accessKeyId',
+  'secretAccessKey',
   '*.password',
   '*.newPassword',
   '*.currentPassword',
   '*.accessToken',
   '*.refreshToken',
+  '*.accessKeyId',
+  '*.secretAccessKey',
   'req.headers.authorization',
   'req.headers.cookie',
   'req.headers["x-device-key"]',

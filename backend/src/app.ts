@@ -7,9 +7,26 @@ import { pinoHttp } from 'pino-http';
 
 import { createApiRouter, type ApiDependencies } from './api/router.js';
 import { healthRouter } from './api/routes/health.js';
-import { corsOrigins, isProduction } from './config/env.js';
+import {
+  corsOrigins,
+  isProduction,
+  portalDistRoot,
+  servePortal,
+  trustProxySetting,
+} from './config/env.js';
 import { logger } from './config/logger.js';
 import { errorHandler, notFoundHandler } from './http/errors.js';
+import { createPortalRouter } from './http/portal.js';
+
+export type AppOptions = {
+  /**
+   * Serve this built portal directory instead of whatever the environment asks for.
+   *
+   * Tests hand it a fixture so the order the middleware is installed in - API, probes, portal, 404 - is the
+   * order a running pilot uses, rather than something asserted about a router nobody assembled.
+   */
+  readonly portalDistDir?: string;
+};
 
 /**
  * The Express app is built by a factory rather than at import time so tests can
@@ -18,7 +35,7 @@ import { errorHandler, notFoundHandler } from './http/errors.js';
  * `deps: null` is the no-database shape: the app still boots, still answers /health,
  * and every data route says so instead of crashing.
  */
-export function createApp(deps: ApiDependencies | null = null): Express {
+export function createApp(deps: ApiDependencies | null = null, options: AppOptions = {}): Express {
   const app = express();
 
   app.disable('x-powered-by');
@@ -32,7 +49,14 @@ export function createApp(deps: ApiDependencies | null = null): Express {
   // from this machine, which is how Caddy reaches the API. A client that connects directly - or one
   // that sends the header hoping to be counted somewhere else - gets its own real address instead of
   // a fabricated one.
-  app.set('trust proxy', 'loopback');
+  //
+  // The value now comes from `TRUST_PROXY`, which is the same rule with a wider vocabulary: a hosted
+  // portal is reached through proxies that are not on this machine, and every hop that appends to the
+  // header has to be named here. All of them, because the list is walked from the right and stops at the
+  // first address nobody trusted - name Cloudflare but not the platform proxy behind it, and the answer is
+  // the proxy's own address for every student. Blanket values never reach here - `parseTrustProxySetting`
+  // refuses them at boot - so `true` is no longer a configuration this process can be given.
+  app.set('trust proxy', trustProxySetting);
 
   // Helmet sets the browser-facing hardening headers. The CSP default is skipped for
   // now because the API only serves JSON and a strict CSP belongs with the Phase 3
@@ -83,6 +107,14 @@ export function createApp(deps: ApiDependencies | null = null): Express {
   // Infrastructure probes conventionally hit the bare path, so the same router is
   // aliased there instead of duplicating handlers.
   app.use('/health', healthRouter);
+
+  // Last of the real handlers, and first of the two catch-alls: the portal only answers what the API and
+  // the probes did not.
+  const portalDistDir = options.portalDistDir ?? (servePortal ? portalDistRoot : null);
+
+  if (portalDistDir) {
+    app.use(createPortalRouter(portalDistDir));
+  }
 
   app.use(notFoundHandler);
   app.use(errorHandler);

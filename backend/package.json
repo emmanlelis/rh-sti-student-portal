@@ -18,6 +18,7 @@
     "storage:sweep": "tsx src/scripts/sweep-storage.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
     "@rh-sti/shared": "*",
     "argon2": "^0.45.1",
     "cors": "2.8.6",

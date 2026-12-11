@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url';
 
 import { z } from 'zod';
 
+import { parseTrustProxySetting, type TrustProxySetting } from './trust-proxy.js';
+import { resolveStorageSettings, type StorageSettings } from './storage-settings.js';
+
 /**
  * Configuration is validated once, at boot, and never read from `process.env`
  * anywhere else. A typo in `.env` therefore fails fast with a readable message
@@ -173,6 +176,75 @@ const EnvSchema = z.object({
    * WorkingDirectory both point at the same files.
    */
   STORAGE_DIR: z.string().trim().min(1).default('storage/uploads'),
+
+  /**
+   * Which storage provider holds the bytes: the private directory above, or an S3-compatible
+   * bucket (Supabase Storage for the hosted pilot).
+   *
+   * The default is local-disk on purpose - development, the instructor demo and every
+   * integration suite run against the directory, and a machine with no `S3_*` lines must keep
+   * working. Setting `s3` is what makes the four `S3_` keys below required; an incomplete
+   * bucket configuration fails in the boot log rather than on a student's upload.
+   */
+  STORAGE_PROVIDER: z
+    .string()
+    .trim()
+    .transform((value) => value.toLowerCase())
+    .default('local-disk'),
+
+  S3_BUCKET: z.string().trim().optional(),
+  S3_REGION: z.string().trim().optional(),
+
+  /**
+   * The bucket endpoint, for anything that is not AWS itself. Supabase serves S3 at
+   * `https://<project-ref>.storage.supabase.co/storage/v1/s3`, and that path is why the value
+   * keeps its pathname rather than being reduced to a host.
+   */
+  S3_ENDPOINT_URL: z.string().trim().optional(),
+
+  /**
+   * The two halves of the storage access key. Both are optional at schema level because
+   * `local-disk` needs neither; `resolveStorageSettings` below insists on both whenever the
+   * provider is `s3`, and no message it can print repeats either value.
+   */
+  S3_ACCESS_KEY_ID: z.string().trim().optional(),
+  S3_SECRET_ACCESS_KEY: z.string().trim().optional(),
+
+  /**
+   * Serve the built portal from this process, so the API and the pages share one origin.
+   *
+   * Off by default: the laptop's development pair runs Vite on 5173 and proxies `/api` here, and a process
+   * that also served a stale `frontend/dist` would answer a student address with yesterday's bundle. The
+   * hosted pilot is the one place both halves live in one process, which is what keeps the `sameSite:
+   * 'strict'` refresh cookie first-party and lets `VITE_API_BASE_URL` stay empty.
+   */
+  SERVE_FRONTEND_DIST: z
+    .string()
+    .trim()
+    .transform((value) => value.toLowerCase())
+    .pipe(z.union([z.literal('true'), z.literal('false')]))
+    .optional(),
+
+  /**
+   * Where that bundle is, relative to the backend package root or absolute.
+   *
+   * The default is the repository's own `frontend/dist`. A hosted container overrides it because the build
+   * step and the runtime directory are not the same place there; an absolute value passes through untouched.
+   */
+  FRONTEND_DIST_DIR: z.string().trim().min(1).default('../frontend/dist'),
+
+  /**
+   * Which proxies' `X-Forwarded-For` this process believes, because the rate limiters key on `request.ip`.
+   *
+   * `loopback` is the answer for the laptop, where Caddy runs beside the API. A hosted pilot is reached
+   * through somebody else's proxy and has to name every hop that appends to the header - `cloudflare` for the
+   * published edge ranges, plus the address or network the inner proxy connects from - or every visitor is
+   * counted as one client and one busy student spends the whole school's sign-in budget. `uniquelocal` is not
+   * a shortcut past that: it is the ranges `proxy-addr` calls private, which stop short of the 100.64/10
+   * carrier-grade space a hosted platform's proxy may well connect from. Blanket values and hop counts are
+   * refused at boot; see `config/trust-proxy.ts`.
+   */
+  TRUST_PROXY: z.string().trim().default('loopback'),
 });
 
 export type Env = z.infer<typeof EnvSchema>;
@@ -238,3 +310,45 @@ export const storageRoot: string = resolve(backendRoot, env.STORAGE_DIR);
 if (isWithin(storageRoot, resolve(backendRoot, '..', 'frontend'))) {
   throw new Error(`STORAGE_DIR must not be inside the frontend tree (resolved to ${storageRoot}).`);
 }
+
+/**
+ * Which provider the process uses, and the bucket settings when that provider is an object store.
+ *
+ * `storageRoot` above stays resolved even for `s3`: it is what the disk provider would use, what
+ * the development `.env` still points at, and what the integration suites write through. What
+ * changes with the provider is only who is asked for the bytes.
+ */
+export const storageSettings: StorageSettings = resolveStorageSettings(env);
+
+/**
+ * Whether this process also serves the portal's own files, and which ones.
+ *
+ * The directory is only checked when serving is on, and then checked hard: a pilot that starts without its
+ * bundle answers every student address with the API's JSON 404, which reads as a dead application rather
+ * than as a missing build step. Failing in the start-up log names the command that fixes it.
+ */
+export const servePortal: boolean = env.SERVE_FRONTEND_DIST === 'true';
+
+function portalDistDirectory(): string | null {
+  if (!servePortal) return null;
+
+  const candidate = resolve(backendRoot, env.FRONTEND_DIST_DIR);
+
+  if (!existsSync(join(candidate, 'index.html'))) {
+    throw new Error(
+      `SERVE_FRONTEND_DIST is true but ${candidate} holds no index.html. ` +
+        'Build the surface first: npm run build:student -w @rh-sti/frontend.',
+    );
+  }
+
+  return candidate;
+}
+
+export const portalDistRoot: string | null = portalDistDirectory();
+
+/**
+ * The validated `trust proxy` value, resolved once at boot for the same reason as everything else here:
+ * a configuration line the process cannot make sense of is a deployment mistake, and the cheapest moment
+ * to say so is before anything is listening.
+ */
+export const trustProxySetting: TrustProxySetting = parseTrustProxySetting(env.TRUST_PROXY);

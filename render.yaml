@@ -1,0 +1,72 @@
+# Render Blueprint for the hosted student portal pilot: the machine-readable copy of the two commands
+# `deploy/pilot.md` describes. A build command typed into a dashboard cannot be reviewed, and the one
+# mistake available here is silent - `npm run build` at the repository root runs every workspace, and for
+# the frontend that means the office application. A Blueprint that ran it would publish the administrator's
+# screens on a public student URL, so the command lives in git where it can be read.
+#
+# Committing this file creates nothing. Render only reads it when an operator points a new Blueprint app at
+# the repository, and importing one deploys the service it describes. This is a reviewed statement of
+# intent, not an instruction the platform has followed.
+#
+# `plan` and `region` are deliberately absent so nobody's file picks a paid instance, or a country for
+# student data, on their behalf; whoever imports this chooses them. The Node version is not repeated here
+# either: the root manifest's `engines.node` (>=22.12.0) is what Render's Node runtime reads.
+services:
+  - type: web
+    name: rh-sti-student-portal-pilot
+    runtime: node
+
+    # The student surface and only it. `build:student` is `vite build --mode student`, which swaps the root
+    # component before the bundler reads a route, so the admin screens are missing from the output rather
+    # than parked behind a redirect. Never `npm run build`, and never `npm run build -w @rh-sti/frontend`,
+    # both of which mean the full office application.
+    buildCommand: npm ci && npm run build -w @rh-sti/backend && npm run build:student -w @rh-sti/frontend
+    startCommand: node backend/dist/server.js
+
+    # Verified against the shipped bundle: /health answers JSON, and the portal fallback does not swallow it.
+    healthCheckPath: /health
+
+    envVars:
+      # Render's proxy reaches the container from outside it, so the default bind - 127.0.0.1 - gives a
+      # service that boots, logs that it is listening, and never accepts a student.
+      - key: HOST
+        value: '0.0.0.0'
+
+      - key: NODE_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: info
+
+      # One origin for the API and the portal is what keeps the httpOnly + sameSite=strict refresh cookie
+      # first-party. `VITE_API_BASE_URL` is absent on purpose: an unset value already means same-origin
+      # (`frontend/src/lib/api.ts` falls back to an empty base), so there is no build-time copy of the URL
+      # to point a student page at the wrong API.
+      - key: SERVE_FRONTEND_DIST
+        value: 'true'
+      - key: FRONTEND_DIST_DIR
+        value: '../frontend/dist'
+      - key: CORS_ORIGIN
+        value: 'https://CHANGE_ME.onrender.com'
+
+      # The pilot's bytes stay on the container's ephemeral disk until a bucket exists. The s3 provider is
+      # in this repository and needs its five `S3_*` names; setting `STORAGE_PROVIDER=s3` without them is a
+      # boot failure that lists what is missing, which is the point of the guard rather than a surprise.
+      - key: STORAGE_PROVIDER
+        value: local-disk
+      - key: STORAGE_DIR
+        value: /tmp/rh-sti-pilot/uploads
+
+      # Unresolved deliberately - see `deploy/pilot.md`. Render publishes no source range for the proxy in
+      # front of this port, so every visitor currently shares one rate-limit budget. Once one real request's
+      # `remoteAddress` is known, this becomes `cloudflare,<the network that address came from>`. A blanket
+      # value (`true`, `*`) is refused at boot, so this line cannot quietly be made permissive.
+      - key: TRUST_PROXY
+        value: loopback
+
+      # Secrets are named, never valued. `sync: false` means Render asks for the value when the Blueprint
+      # creates the service and ignores the line on every Blueprint update afterwards - so no key enters git,
+      # and pushing this file again cannot blank a working configuration.
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
