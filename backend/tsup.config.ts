@@ -17,4 +17,5 @@ export default defineConfig({
   clean: true,
   dts: false,
   external: ['knex', 'pg', 'pg-query-stream', 'mysql2', 'better-sqlite3', 'tedious'],
+  noExternal: ['@rh-sti/shared'],
 });
