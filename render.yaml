@@ -20,7 +20,12 @@ services:
     # component before the bundler reads a route, so the admin screens are missing from the output rather
     # than parked behind a redirect. Never `npm run build`, and never `npm run build -w @rh-sti/frontend`,
     # both of which mean the full office application.
-    buildCommand: npm ci && npm run build -w @rh-sti/backend && npm run build:student -w @rh-sti/frontend
+    #
+    # `--include=dev` is not a convenience. Render hands build-time environment variables to the install,
+    # and `NODE_ENV=production` below is one of them, so a bare `npm ci` omits devDependencies - and the
+    # compilers live there: `vite` and `typescript` are the frontend's, `tsup` is the backend's. The build
+    # would fail on the first `tsc --noEmit`, or worse, on a missing bundler after a partial install.
+    buildCommand: npm ci --include=dev && npm run build -w @rh-sti/backend && npm run build:student -w @rh-sti/frontend
     startCommand: node backend/dist/server.js
 
     # Verified against the shipped bundle: /health answers JSON, and the portal fallback does not swallow it.
@@ -45,14 +50,33 @@ services:
         value: 'true'
       - key: FRONTEND_DIST_DIR
         value: '../frontend/dist'
+      # Written from the service name, which is the subdomain Render hands out by default. It is the one
+      # value here that the platform can overrule - a taken name gets a suffix - so confirm it against the
+      # live URL after the first build and correct this line if Render named the service differently.
       - key: CORS_ORIGIN
-        value: 'https://CHANGE_ME.onrender.com'
+        value: 'https://rh-sti-student-portal-pilot.onrender.com'
 
-      # The pilot's bytes stay on the container's ephemeral disk until a bucket exists. The s3 provider is
-      # in this repository and needs its five `S3_*` names; setting `STORAGE_PROVIDER=s3` without them is a
-      # boot failure that lists what is missing, which is the point of the guard rather than a surprise.
+      # Persistent uploads: a private Supabase bucket, never the container's disk, which Render wipes on
+      # every deploy and every restart. config/storage-settings.ts demands four names when the provider is
+      # s3; S3_ENDPOINT_URL is the fifth, validated only when written, and omitting it is the quiet failure
+      # this line exists to prevent - without it the provider addresses AWS, boots fine, and fails on a
+      # student's first upload. The bucket is named here because this repository chooses it; the endpoint
+      # and the region are copied from Supabase -> Storage -> S3, because the project's ref has never been
+      # written into this repository and a guessed hostname would boot exactly as happily as a wrong one.
       - key: STORAGE_PROVIDER
-        value: local-disk
+        value: s3
+      - key: S3_BUCKET
+        value: rh-sti-pilot-documents
+      - key: S3_REGION
+        sync: false
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      # Unused while the provider is s3 - the boot log names the bucket instead - but kept so that
+      # switching back to the disk provider is a two-line edit rather than a reconstruction.
       - key: STORAGE_DIR
         value: /tmp/rh-sti-pilot/uploads
 
@@ -66,6 +90,15 @@ services:
       # Secrets are named, never valued. `sync: false` means Render asks for the value when the Blueprint
       # creates the service and ignores the line on every Blueprint update afterwards - so no key enters git,
       # and pushing this file again cannot blank a working configuration.
+      #
+      # DATABASE_URL has a shape, not just a value: it is the pilot target the migrations were applied to,
+      # and it has to end in `?sslmode=verify-full&sslrootcert=deploy/supabase-root-2021-ca.pem`. Full
+      # verification is the requirement rather than a preference - pg does not skip certificate checking the
+      # way libpq's own `require` does, so `require` alone fails outright against Supabase's private CA, and
+      # the only honest way to make it connect is to ship the anchor. The relative path resolves from the
+      # directory `node backend/dist/server.js` needs as its working directory, so the two agree or the
+      # service never starts. `sslmode=no-verify`, and no `sslmode` at all, are both out of the question:
+      # the second is plaintext.
       - key: DATABASE_URL
         sync: false
       - key: JWT_SECRET
