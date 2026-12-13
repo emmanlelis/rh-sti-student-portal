@@ -30,12 +30,6 @@ export const REDACTED_SENTINEL = '[redacted]';
  * - `accessKeyId` / `secretAccessKey` cover the object-storage pair, which is the shape the
  *   AWS SDK's own error objects and any logged client configuration use. A storage debugging
  *   session is exactly when someone logs "the config I passed", and that config is a key.
- * - `grant` / `enrollmentGrant` cover the CLI-minted authorization a first authenticator
- *   enrollment now needs. It is a signed token the browser posts in the enrollment body, so a
- *   handler that logs a validated body - or a refusal that logs the form it turned down - would
- *   otherwise copy a live ten-minute credential into the log the office reads. Unlike the
- *   authenticator key it is not a standing secret, but it opens the same door while it lasts,
- *   and the service's own rule is to name the `userId` and never the string.
  * - `secret` / `totpSecret` cover the authenticator key, which is the one credential in this
  *   system that a handler is *handed* rather than typed: `/auth/totp/setup` returns it so the
  *   office can scan it once, and an enrollment debugging session is exactly when somebody adds
@@ -71,8 +65,6 @@ export const LOG_REDACT_PATHS: readonly string[] = [
   'secretAccessKey',
   'secret',
   'totpSecret',
-  'grant',
-  'enrollmentGrant',
   '*.password',
   '*.newPassword',
   '*.currentPassword',
@@ -82,8 +74,6 @@ export const LOG_REDACT_PATHS: readonly string[] = [
   '*.secretAccessKey',
   '*.secret',
   '*.totpSecret',
-  '*.grant',
-  '*.enrollmentGrant',
   'req.headers.authorization',
   'req.headers.cookie',
   'req.headers["x-device-key"]',

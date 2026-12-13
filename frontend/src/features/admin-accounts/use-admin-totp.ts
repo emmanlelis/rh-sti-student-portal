@@ -32,13 +32,7 @@ export function useTotpSetup() {
 }
 
 /**
- * Persists the key, but only after the server has seen a code that this key produces right now *and* an
- * enrollment grant that a terminal on the server minted for this account.
- *
- * The grant is why a stolen password is not enough: `/auth/totp/setup` and `/auth/totp/enable` are both
- * behind the administrator's own session, so on its own the pair lets anybody who knows the password bind
- * their own phone and then sign in with the two factors they just enrolled. The command
- * `npm run db:grant-totp` runs where the attacker cannot reach, and the write refuses to happen without it.
+ * Persists the key only after the authenticated administrator proves it with a current code.
  *
  * The answer is not `{ totpEnabled: true }` alone. A binding is written in the same transaction that
  * closes every session this account holds, so the response also says how many logins the password
@@ -47,7 +41,7 @@ export function useTotpSetup() {
  */
 export function useTotpEnable() {
   return useMutation({
-    mutationFn: (input: { secret: string; code: string; grant: string }) =>
+    mutationFn: (input: { secret: string; code: string }) =>
       apiPost<{ totpEnabled: true; revokedSessions: number; reauthRequired: true }>(
         '/api/v1/auth/totp/enable',
         input,

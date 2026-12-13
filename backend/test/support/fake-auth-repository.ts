@@ -9,6 +9,7 @@ import {
   type RefreshTokenRow,
   type RegisterStudentInput,
   type RegisterStudentResult,
+  type TotpBindingOutcome,
 } from '../../src/modules/auth/repository.js';
 import { NO_PURGE_COUNTS } from '../../src/modules/students/repository.js';
 import type {
@@ -44,6 +45,14 @@ export type FakeSession = {
   revokedAt: Date | null;
   replacedById: string | null;
 };
+
+/**
+ * A canonical key, for the binding that arrives from a call other than the one under test.
+ *
+ * Exported because a test that loses the race has to be able to say *whose* key is now on the row - the one
+ * it was handed, or the rival's - and a claim that only checks "something is bound" passes on its own write.
+ */
+export const RIVAL_TOTP_SECRET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 function toRow(session: FakeSession): RefreshTokenRow {
   return {
@@ -212,6 +221,24 @@ export class FakeAuthRepository implements AuthRepository {
 
   /** Test hook: make the next rotation lose the race against a concurrent request. */
   simulateConcurrentRotation = false;
+
+  /**
+   * Test hook: make the next enrollment find the row already bound by the call that raced it.
+   *
+   * The real guard is the WHERE clause of the UPDATE, so a loser is a transaction that matched no row; there
+   * is no half-written binding to inspect. This flag reaches the same answer without a second connection, and
+   * the write it stands in for carries a key the test never sees, which is the point of the constant below.
+   */
+  simulateConcurrentBinding = false;
+
+  /**
+   * Test hook: make the account stop being an administrator at the instant the enrollment writes.
+   *
+   * The service checks the role before it calls, so the only way the write's own role guard is reachable is a
+   * demotion that lands between the two - which is exactly what a second connection does to the real
+   * transaction. The check outside the write is a courtesy; the check inside it is the one that holds.
+   */
+  simulateConcurrentDemotion = false;
 
   addUser(user: UserRow): UserRow {
     this.users.push(user);
@@ -818,26 +845,68 @@ export class FakeAuthRepository implements AuthRepository {
   }
 
   /**
-   * The one write `users_totp_binding_coherent` allows: key and confirmation, together, on an admin.
+   * The guarded binding, with the sessions it costs.
    *
-   * Both rules are enforced here rather than waved through, because the service's guard for them is the
-   * check this fake exists to catch the absence of. A bind onto a student row is the same class of bug as
-   * a bind with no timestamp, and both arrive as a thrown error instead of a quiet row that the database
-   * would have refused.
+   * The three rules the SQL enforces are enforced here rather than waved through, because the service's guard
+   * for them is the check this fake exists to catch the absence of: a bind onto a student row, a bind onto a
+   * row that already has a device, and the revocation of every session the account holds - all of them inside
+   * one write, since that is what the real repository does inside one transaction.
+   *
+   * The real guard is `UPDATE users ... WHERE totp_enabled_at IS NULL`, which cannot report a partial state:
+   * either both tables moved or neither did. So when this returns a refusal, it has touched nothing, and a test
+   * that finds a session revoked beside an `already_bound` answer is looking at a bug the fake would have to
+   * have invented.
    */
-  async bindTotp(userId: string, secret: string): Promise<void> {
+  async bindTotpAndRevokeSessions(userId: string, secret: string): Promise<TotpBindingOutcome> {
+    // One-shot each, so the caller can make the follow-up enrollment succeed afterwards and prove the account is
+    // not stuck: each rival is this fake standing in for the other transaction that reached the row first.
+    if (this.simulateConcurrentBinding) {
+      this.simulateConcurrentBinding = false;
+      this.bindByRival(userId);
+    }
+    if (this.simulateConcurrentDemotion) {
+      this.simulateConcurrentDemotion = false;
+      this.demoteByRival(userId);
+    }
+
     const index = this.users.findIndex((user) => user.id === userId);
     const user = index === -1 ? undefined : this.users[index];
 
-    if (!user) throw new Error(`users_totp_binding_coherent: no login ${userId} to bind.`);
-    if (user.role !== 'admin') {
-      throw new Error(
-        `users_totp_admin_only: a ${user.role} account cannot hold an authenticator.`,
-      );
-    }
+    // `users_totp_admin_only`, and the `deleted_at IS NULL` the base query adds: neither row may be bound, and
+    // the service's answer for both is the sentence it uses for a caller who is not an administrator.
+    if (!user || user.role !== 'admin') return { kind: 'not_an_administrator' };
+    if (user.totpEnabled) return { kind: 'already_bound' };
 
     this.totpSecrets.set(userId, secret);
     this.users[index] = { ...user, totpEnabled: true };
+
+    return {
+      kind: 'bound',
+      revokedSessions: revokeAll(this.sessions.filter((session) => session.userId === userId)),
+    };
+  }
+
+  /** An authenticator arriving from somewhere other than the call under test: the winner of the race. */
+  bindByRival(userId: string): void {
+    const index = this.users.findIndex((user) => user.id === userId);
+    const user = index === -1 ? undefined : this.users[index];
+    if (!user || user.role !== 'admin') {
+      throw new Error(`There is no administrator login ${userId} for a rival to bind.`);
+    }
+
+    this.totpSecrets.set(userId, RIVAL_TOTP_SECRET);
+    this.users[index] = { ...user, totpEnabled: true };
+  }
+
+  /** The other transaction in the suite: an office that moved this login off the administrator role. */
+  demoteByRival(userId: string): void {
+    const index = this.users.findIndex((user) => user.id === userId);
+    const user = index === -1 ? undefined : this.users[index];
+    if (!user || user.role !== 'admin') {
+      throw new Error(`There is no administrator login ${userId} to demote.`);
+    }
+
+    this.users[index] = { ...user, role: 'student' };
   }
 
   async clearTotp(userId: string): Promise<void> {

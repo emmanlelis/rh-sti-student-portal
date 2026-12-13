@@ -561,9 +561,9 @@ function TotpSection({
     setMode('idle');
   }
 
-  function confirm(secret: string, code: string, grant: string): void {
+  function confirm(secret: string, code: string): void {
     enable.mutate(
-      { secret, code, grant },
+      { secret, code },
       {
         onSuccess: () => {
           // The write revoked the session that sent it, exactly as the password reset above does, so
@@ -645,21 +645,16 @@ function TotpSection({
 }
 
 /**
- * The key, in both forms an operator can use, and the grant that authorizes writing it.
+ * The key, in both forms an operator can use, and the code that confirms it.
  *
  * The picture is the fast route and the text is the one that works when a phone has no camera, the screen
  * is too dim, or the app wants a key typed rather than scanned - which happens, and an enrollment that
  * depends on one path is an office that cannot get in on its own account. Both come from the same
  * response, so they cannot disagree.
  *
- * Nothing is stored yet. The server hands the key back on this response and writes it only when a code
- * produced by that key arrives *and* the request carries an enrollment grant, which is minted by
- * `npm run db:grant-totp` in a terminal on the server - so the password alone cannot put the office's
- * login behind a device an attacker chose. Abandoning the panel leaves the account exactly as it was:
- * bound to nothing, and still openable by password.
- *
- * The pasted grant lives in this component and nowhere else. It is not cached, not put in a URL, not
- * printed back, and it leaves memory when the panel unmounts - the same rule the code box beside it keeps.
+ * Nothing is stored yet. The server hands the key back on this response and writes it only when the
+ * authenticated administrator confirms it with a matching code. Abandoning the panel leaves the account
+ * exactly as it was: bound to nothing, and still openable by password.
  *
  * Exported because the portal that *requires* a device has a screen of its own to say so, and that screen's
  * promise can only be kept by drawing the same key the office section draws. Two panels that each build a
@@ -676,10 +671,8 @@ export function EnrollPanel({
   readonly pending: boolean;
   readonly error: unknown;
   readonly onCancel: () => void;
-  readonly onConfirm: (secret: string, code: string, grant: string) => void;
+  readonly onConfirm: (secret: string, code: string) => void;
 }): ReactNode {
-  const [grant, setGrant] = useState('');
-
   if (setup.isPending) {
     return (
       <div className="mt-3 rounded-md border border-hairline bg-brand-50/40 p-3 text-sm text-ink-muted">
@@ -724,35 +717,15 @@ export function EnrollPanel({
         </div>
       </div>
 
-      <label className="mt-3 block text-sm text-ink" htmlFor="totp-grant">
-        Enrollment grant
-        <textarea
-          id="totp-grant"
-          rows={3}
-          spellCheck={false}
-          autoComplete="off"
-          placeholder="Paste the grant from npm run db:grant-totp"
-          value={grant}
-          onChange={(event) => setGrant(event.target.value.trim())}
-          className="mt-1 block w-full max-w-[28rem] rounded-md border border-hairline bg-surface px-3 py-1.5 font-mono text-xs"
-        />
-      </label>
-      <p className="mt-1 text-xs text-ink-muted">
-        On the server, run <span className="font-mono">npm run db:grant-totp</span> and paste the grant it
-        prints. It names this one account, lasts 10 minutes, and is spent by the enrollment below - a
-        second enrollment needs a fresh one.
-      </p>
-
       <CodePanel
         title="Confirm the binding"
         intro="The code has to be the one your app is showing right now. Confirming binds the key and signs out every browser working on this account's password alone, so plan to log in again with a code."
         pending={pending}
         error={error}
         errorContext="the enrollment"
-        disableSubmit={grant.length === 0}
         confirmLabel="Confirm and bind"
         onCancel={onCancel}
-        onSubmit={(code) => onConfirm(data.secret, code, grant)}
+        onSubmit={(code) => onConfirm(data.secret, code)}
         embedded
       />
     </div>
@@ -797,7 +770,6 @@ function CodePanel({
   pending,
   error,
   errorContext = 'the authentication code',
-  disableSubmit = false,
   confirmLabel,
   onCancel,
   onSubmit,
@@ -808,8 +780,6 @@ function CodePanel({
   readonly pending: boolean;
   readonly error: unknown;
   readonly errorContext?: string;
-  /** A second thing the submit needs, beside six digits - the enrollment panel's grant. */
-  readonly disableSubmit?: boolean;
   readonly confirmLabel: string;
   readonly onCancel: () => void;
   readonly onSubmit: (code: string) => void;
@@ -851,7 +821,7 @@ function CodePanel({
       <div className="mt-2 flex gap-2">
         <button
           type="button"
-          disabled={pending || disableSubmit || code.length !== 6}
+          disabled={pending || code.length !== 6}
           onClick={() => {
             setCode('');
             onSubmit(code);

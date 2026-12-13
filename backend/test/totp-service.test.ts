@@ -12,13 +12,18 @@ import {
 import { hashPassword } from '../src/modules/auth/password.js';
 import { createAuthService, type AuthService } from '../src/modules/auth/service.js';
 import { isCanonicalTotpSecret, totpCodeAt } from '../src/modules/auth/totp.js';
-import { FakeAuthRepository, studentRow, userRow } from './support/fake-auth-repository.js';
+import {
+  FakeAuthRepository,
+  RIVAL_TOTP_SECRET,
+  studentRow,
+  userRow,
+} from './support/fake-auth-repository.js';
 
 /**
  * The office's second factor, end to end through the service, with no database.
  *
  * What is worth proving is not that a code can be computed - `totp.test.ts` pins that against the RFC
- * vectors - but the four decisions the login path makes about it:
+ * vectors - but the five decisions the login path makes about it:
  *
  * - **who is asked**: an administrator with a bound device and nobody else, so the migration that adds
  *   two NULL columns cannot possibly lock the school out of its own system;
@@ -26,6 +31,9 @@ import { FakeAuthRepository, studentRow, userRow } from './support/fake-auth-rep
  *   `last_login_at`, and - because the ticket carries a different audience - not a bearer token either;
  * - **what a spent code is worth**: one step per device, so a code seen over someone's shoulder is spent
  *   rather than reusable until the minute turns;
+ * - **what binding a device costs the rooms already open**: the key is written and every session signed in
+ *   under the password alone is closed by the same call, so enrollment is a rule for the present, not only
+ *   for the next sign-in;
  * - **what removing a device means**: the key goes and every session goes with it, because the sessions
  *   were opened under a rule the account no longer has.
  *
@@ -86,6 +94,25 @@ function messageOf(error: unknown): string | undefined {
   return error instanceof AppError ? error.message : undefined;
 }
 
+function codeOutsideWindow(secret: string): string {
+  const currentStep = Math.floor(Date.now() / 30_000);
+  const valid = new Set(
+    [-1, 0, 1]
+      .map((offset) => totpCodeAt(secret, (currentStep + offset) * 30_000 + 1))
+      .filter((code): code is string => code !== null),
+  );
+  let candidate = 0;
+  while (valid.has(String(candidate).padStart(6, '0'))) candidate += 1;
+  return String(candidate).padStart(6, '0');
+}
+
+function codeInNextStep(secret: string): string {
+  const timestamp = (Math.floor(Date.now() / 30_000) + 1) * 30_000 + 1;
+  const code = totpCodeAt(secret, timestamp);
+  if (code === null) throw new Error('The stored key does not decode.');
+  return code;
+}
+
 async function expectRejection(callback: () => Promise<unknown>): Promise<unknown> {
   try {
     await callback();
@@ -102,8 +129,11 @@ async function bindDevice(userId: string): Promise<string> {
   if (code === null)
     throw new Error('The generated key does not decode; enrollment cannot be earned.');
 
-  const status = await service.confirmTotpSetup(userId, { secret: setup.secret, code });
-  expect(status).toEqual({ totpEnabled: true });
+  const enrollment = await service.confirmTotpSetup(userId, {
+    secret: setup.secret,
+    code,
+  });
+  expect(enrollment.totpEnabled).toBe(true);
   return setup.secret;
 }
 
@@ -263,7 +293,7 @@ describe('the second step', () => {
     if (outcome.kind !== 'mfa') throw new Error('Expected a challenge.');
 
     const opened = await service.completeMfaLogin(
-      { challenge: outcome.challenge, code: totpCodeAt(secret)! },
+      { challenge: outcome.challenge, code: codeInNextStep(secret) },
       CLIENT,
     );
 
@@ -309,7 +339,7 @@ describe('the second step', () => {
     const secret = await bindDevice('u-admin');
     const first = await service.login(adminLogin, CLIENT);
     if (first.kind !== 'mfa') throw new Error('Expected a challenge.');
-    const code = totpCodeAt(secret)!;
+    const code = codeInNextStep(secret);
 
     await service.completeMfaLogin({ challenge: first.challenge, code }, CLIENT);
 
@@ -359,6 +389,9 @@ describe('the second step', () => {
 
 describe('enrollment', () => {
   it('issues a canonical key and the URI an app scans, and stores neither', async () => {
+    const opened = await service.login(adminLogin, CLIENT);
+    if (opened.kind !== 'session') throw new Error('Expected a session.');
+
     const setup = await service.beginTotpSetup('u-admin');
 
     expect(isCanonicalTotpSecret(setup.secret)).toBe(true);
@@ -371,31 +404,127 @@ describe('enrollment', () => {
 
     expect(repository.totpSecrets.size).toBe(0);
     expect(repository.users.find((user) => user.id === 'u-admin')?.totpEnabled).toBe(false);
+    // An enrollment opened and abandoned costs the office nothing but a QR code. The revocation belongs to
+    // the write, so nobody's browser is signed out by a panel that was closed, and the deployment rule that
+    // reads "a device is bound" keeps answering false for this key until a code proves it.
+    expect(repository.liveSessionCount('u-admin')).toBe(1);
   });
 
   it('refuses to bind a key that has not produced a matching code', async () => {
+    await service.login(adminLogin, CLIENT);
     const setup = await service.beginTotpSetup('u-admin');
 
-    const error = await expectRejection(() =>
-      service.confirmTotpSetup('u-admin', { secret: setup.secret, code: '000000' }),
+    const error = await expectRejection(async () =>
+      service.confirmTotpSetup('u-admin', {
+        secret: setup.secret,
+        code: codeOutsideWindow(setup.secret),
+      }),
     );
 
     expect(codeOf(error)).toBe(ERROR_CODES.invalidTotpCode);
     expect(repository.totpSecrets.size).toBe(0);
     expect(repository.users.find((user) => user.id === 'u-admin')?.totpEnabled).toBe(false);
+    // The digits are checked before the repository is reached, so a mistyped code is a refusal and not a
+    // sign-out: the office retries the box, it does not lose its session and have to start again.
+    expect(repository.liveSessionCount('u-admin')).toBe(1);
   });
 
-  it('binds the key the moment a code matches, and leaves the running session alone', async () => {
+  it('binds the key the moment a code matches and closes the logins opened without it', async () => {
     const opened = await service.login(adminLogin, CLIENT);
     if (opened.kind !== 'session') throw new Error('Expected a session.');
 
     const setup = await service.beginTotpSetup('u-admin');
-    await service.confirmTotpSetup('u-admin', {
+    const enrollment = await service.confirmTotpSetup('u-admin', {
       secret: setup.secret,
       code: totpCodeAt(setup.secret)!,
     });
 
     expect(repository.totpSecrets.get('u-admin')).toBe(setup.secret);
+    expect(enrollment).toEqual({ totpEnabled: true, revokedSessions: 1 });
+    expect(repository.liveSessionCount('u-admin')).toBe(0);
+
+    // The cookie that browser still holds is refused, so the sign-in cannot be silently renewed on the old
+    // rule. This is the half that `revokedSessions` reports; the other half is the bearer token, and
+    // `admin-totp-enforcement-http.test.ts` is where that survives.
+    const error = await expectRejection(() => service.refresh(opened.refreshToken.token, CLIENT));
+    expect(codeOf(error)).toBe(ERROR_CODES.unauthorized);
+  });
+
+  it("closes the administrator logins and nobody else's", async () => {
+    const student = await service.login(studentLogin, CLIENT);
+    await service.login(adminLogin, CLIENT);
+    if (student.kind !== 'session') throw new Error('Expected a session.');
+
+    await bindDevice('u-admin');
+
+    expect(repository.liveSessionCount('u-admin')).toBe(0);
+    expect(repository.liveSessionCount('u-student')).toBe(1);
+
+    // Not a count that happens to agree: the student spends their own token afterwards, which is the only
+    // way to tell a revocation scoped to a user id from one that cleared the table.
+    const rotated = await service.refresh(student.refreshToken.token, CLIENT);
+    expect(rotated.session.user.id).toBe('u-student');
+    expect(repository.liveSessionCount('u-student')).toBe(1);
+  });
+
+  it('leaves the account able to sign in again under the rule it just adopted', async () => {
+    await service.login(adminLogin, CLIENT);
+    const secret = await bindDevice('u-admin');
+    expect(repository.liveSessionCount('u-admin')).toBe(0);
+
+    const challenged = await service.login(adminLogin, CLIENT);
+    if (challenged.kind !== 'mfa') throw new Error('Expected a challenge.');
+    const opened = await service.completeMfaLogin(
+      { challenge: challenged.challenge, code: codeInNextStep(secret) },
+      CLIENT,
+    );
+
+    // The enrollment is not a door the office shuts on itself: the password still buys the challenge and
+    // the device the just-scanned key still spends it. Only the sessions that predate the binding are gone.
+    expect(opened.session.user.role).toBe('admin');
+    expect(opened.session.user.totpEnabled).toBe(true);
+    expect(repository.liveSessionCount('u-admin')).toBe(1);
+  });
+
+  it('reports the conflict when another binding wins the row, and revokes nothing', async () => {
+    await service.login(adminLogin, CLIENT);
+    const setup = await service.beginTotpSetup('u-admin');
+
+    repository.simulateConcurrentBinding = true;
+    const error = await expectRejection(async () =>
+      service.confirmTotpSetup('u-admin', {
+        secret: setup.secret,
+        code: totpCodeAt(setup.secret)!,
+      }),
+    );
+
+    expect(codeOf(error)).toBe(ERROR_CODES.totpAlreadyBound);
+    // The winner's key is what stands, not the loser's: the guard is the UPDATE's WHERE clause, so a call
+    // that arrived second cannot overwrite the device that got there first.
+    expect(repository.totpSecrets.get('u-admin')).toBe(RIVAL_TOTP_SECRET);
+    // And an answer that bound nothing closes nothing. A refusal that signed the office out would be a
+    // denial of service that any second tab could aim at an enrollment in progress.
+    expect(repository.liveSessionCount('u-admin')).toBe(1);
+  });
+
+  it('refuses an account that stopped being an administrator while the enrollment was in flight', async () => {
+    await service.login(adminLogin, CLIENT);
+    const setup = await service.beginTotpSetup('u-admin');
+
+    // The role was read, and read as an administrator, before this call: what is checked outside the write
+    // is a courtesy, and the guard inside it is the one that has to hold. `users_totp_admin_only` is the
+    // same rule, stated by the schema rather than by the service.
+    repository.simulateConcurrentDemotion = true;
+    const error = await expectRejection(async () =>
+      service.confirmTotpSetup('u-admin', {
+        secret: setup.secret,
+        code: totpCodeAt(setup.secret)!,
+      }),
+    );
+
+    expect(statusOf(error)).toBe(403);
+    expect(repository.totpSecrets.size).toBe(0);
+    expect(repository.users.find((user) => user.id === 'u-admin')?.totpEnabled).toBe(false);
     expect(repository.liveSessionCount('u-admin')).toBe(1);
   });
 
@@ -409,8 +538,11 @@ describe('enrollment', () => {
   });
 
   it('is not a student endpoint, in either direction', async () => {
+    const opened = await service.login(studentLogin, CLIENT);
+    if (opened.kind !== 'session') throw new Error('Expected a session.');
+
     const setup = await expectRejection(() => service.beginTotpSetup('u-student'));
-    const confirm = await expectRejection(() =>
+    const confirm = await expectRejection(async () =>
       service.confirmTotpSetup('u-student', {
         secret: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567',
         code: '000000',
@@ -420,6 +552,111 @@ describe('enrollment', () => {
     expect(statusOf(setup)).toBe(403);
     expect(statusOf(confirm)).toBe(403);
     expect(repository.totpSecrets.size).toBe(0);
+    // The refusal is not a session-killer either: an administrator's write path may revoke logins, and a
+    // student who is told this is not their endpoint must not be signed out for asking.
+    expect(repository.liveSessionCount('u-student')).toBe(1);
+  });
+});
+
+describe('direct authenticator enrollment', () => {
+  async function open(userId = 'u-admin'): Promise<{ secret: string; code: string }> {
+    const setup = await service.beginTotpSetup(userId);
+    const code = totpCodeAt(setup.secret);
+    if (code === null) throw new Error('The issued key does not decode.');
+
+    return { secret: setup.secret, code };
+  }
+
+  it('binds a verified key without a terminal-issued grant', async () => {
+    await service.login(adminLogin, CLIENT);
+    const enrollment = await open();
+
+    await expect(service.confirmTotpSetup('u-admin', enrollment)).resolves.toMatchObject({
+      totpEnabled: true,
+    });
+    expect(repository.totpSecrets.get('u-admin')).toBe(enrollment.secret);
+  });
+
+  it('does not consume a code that does not match the key', async () => {
+    await service.login(adminLogin, CLIENT);
+    const enrollment = await open();
+
+    const wrong = await expectRejection(() =>
+      service.confirmTotpSetup('u-admin', {
+        ...enrollment,
+        code: codeOutsideWindow(enrollment.secret),
+      }),
+    );
+    expect(codeOf(wrong)).toBe(ERROR_CODES.invalidTotpCode);
+
+    // A mistyped code does not consume the valid code for this time step.
+    await expect(service.confirmTotpSetup('u-admin', enrollment)).resolves.toMatchObject({
+      totpEnabled: true,
+    });
+  });
+
+  it('rejects replay of the enrollment code during sign-in', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    await service.login(adminLogin, CLIENT);
+    const enrollment = await open();
+
+    await service.confirmTotpSetup('u-admin', enrollment);
+    const challenge = await service.login(adminLogin, CLIENT);
+    if (challenge.kind !== 'mfa') throw new Error('Expected an MFA challenge.');
+
+    const replay = await expectRejection(() =>
+      service.completeMfaLogin({ challenge: challenge.challenge, code: enrollment.code }, CLIENT),
+    );
+
+    expect(codeOf(replay)).toBe(ERROR_CODES.invalidTotpCode);
+  });
+
+  it('allows only one concurrent enrollment attempt', async () => {
+    await service.login(adminLogin, CLIENT);
+    const enrollment = await open();
+
+    const settled = await Promise.allSettled([
+      service.confirmTotpSetup('u-admin', enrollment),
+      service.confirmTotpSetup('u-admin', enrollment),
+    ]);
+
+    const answers = settled.map((result) =>
+      result.status === 'rejected' ? codeOf(result.reason) : 'bound',
+    );
+
+    expect(answers.filter((answer) => answer === 'bound')).toHaveLength(1);
+    expect(answers.filter((answer) => answer === ERROR_CODES.invalidTotpCode)).toHaveLength(1);
+    expect(repository.totpSecrets).toEqual(new Map([['u-admin', enrollment.secret]]));
+  });
+
+  it('refuses a second device after enrollment', async () => {
+    await service.login(adminLogin, CLIENT);
+    const first = await open();
+
+    await expect(service.confirmTotpSetup('u-admin', first)).resolves.toMatchObject({
+      totpEnabled: true,
+    });
+
+    const error = await expectRejection(() => service.confirmTotpSetup('u-admin', first));
+
+    expect(codeOf(error)).toBe(ERROR_CODES.totpAlreadyBound);
+    expect(repository.totpSecrets.get('u-admin')).toBe(first.secret);
+  });
+
+  it('refuses a second binding after a service restart', async () => {
+    await service.login(adminLogin, CLIENT);
+    const enrollment = await open();
+    await expect(service.confirmTotpSetup('u-admin', enrollment)).resolves.toMatchObject({
+      totpEnabled: true,
+    });
+
+    // The database row, not the process-local replay map, prevents a second binding after restart.
+    const rebuilt = createAuthService({ repository });
+    const error = await expectRejection(() => rebuilt.confirmTotpSetup('u-admin', enrollment));
+
+    expect(codeOf(error)).toBe(ERROR_CODES.totpAlreadyBound);
+    expect(repository.totpSecrets.get('u-admin')).toBe(enrollment.secret);
   });
 });
 
@@ -449,7 +686,7 @@ describe('removal', () => {
     const challenged = await service.login(adminLogin, CLIENT);
     if (challenged.kind !== 'mfa') throw new Error('Expected a challenge.');
     await service.completeMfaLogin(
-      { challenge: challenged.challenge, code: totpCodeAt(secret)! },
+      { challenge: challenged.challenge, code: codeInNextStep(secret) },
       CLIENT,
     );
     expect(repository.liveSessionCount('u-admin')).toBe(1);

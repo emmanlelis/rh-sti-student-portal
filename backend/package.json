@@ -15,7 +15,6 @@
     "db:provision-admin": "tsx src/db/scripts/provision-admin.ts",
     "db:provision-device": "tsx src/db/scripts/provision-campus-device.ts",
     "db:clear-totp": "tsx src/db/scripts/clear-totp.ts",
-    "db:grant-totp": "tsx src/db/scripts/mint-totp-grant.ts",
     "storage:sweep": "tsx src/scripts/sweep-storage.ts"
   },
   "dependencies": {

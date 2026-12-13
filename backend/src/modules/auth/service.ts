@@ -9,7 +9,6 @@ import { accessTokenTtlSeconds } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
 import { ERROR_CODES, conflict, forbidden, unauthorized } from '../../http/errors.js';
 import { signAccessToken, type Principal } from './access-token.js';
-import { EnrollmentGrantError, verifyEnrollmentGrant } from './enrollment-grant.js';
 import {
   MfaChallengeError,
   mfaChallengeTtlSeconds,
@@ -149,7 +148,8 @@ export type LoginOutcome =
  * Nothing is persisted at this point: `users_totp_binding_coherent` allows no half-bound row, so the key
  * lives only in this response and in whatever the administrator's phone scans. The consequence is that the
  * confirmation call carries the key back, and the write happens once - with a code already proven against
- * it. See `confirmTotpSetup` for why that is not the weakness it looks like.
+ * it. Until that write succeeds, password access alone can authorize choosing the authenticator, so a
+ * compromised password can bind an attacker's device before the administrator enrolls.
  */
 export type TotpSetup = {
   readonly secret: string;
@@ -294,56 +294,6 @@ export const MFA_CHALLENGE_MESSAGE =
 /** The label an authenticator app shows in its list, next to the administrator's address. */
 const TOTP_ISSUER = 'RH-STI';
 
-/**
- * The enrollment is refused because the server was not asked.
- *
- * One sentence for three facts - a grant this API never signed, a grant whose ten minutes ran out under a
- * different claim than expiry, and a grant signed for somebody else's account - because the caller's next
- * move is identical in all three cases and because the differences are only ever informative to whoever is
- * guessing at signatures. The expired case keeps its own wording, since that one is not the operator's
- * mistake: they minted in time and were slow at the browser.
- */
-const GRANT_REFUSED_MESSAGE =
-  'Enrolling a device needs a grant from the server. Run npm run db:grant-totp and paste it in.';
-
-const GRANT_EXPIRED_MESSAGE =
-  'That enrollment grant has expired. Run npm run db:grant-totp again and paste the new one.';
-
-/**
- * The second fact an enrollment needs, checked against the caller who is making it.
- *
- * Runs before the code is verified and before anything is written, so a request that will not bind a device
- * costs one signature check. Two properties are worth naming, because both are the reason this is a
- * separate step rather than a longer condition on the UPDATE below: the *audience* is what stops a stolen
- * 15-minute access token from being presented as an enrollment grant (and stops a leaked grant from opening
- * the API), and `claims.subject === userId` is what stops one administrator's grant from binding another's
- * device - the grant names the person the terminal authorized, and the session names the person typing.
- *
- * It logs the refusal and not the string. A grant is a credential while it is live, and a log line is the
- * one place this deployment cannot control who reads it later.
- */
-async function requireEnrollmentGrant(grant: string, userId: string): Promise<void> {
-  let subject: string;
-
-  try {
-    subject = (await verifyEnrollmentGrant(grant)).subject;
-  } catch (error) {
-    if (error instanceof EnrollmentGrantError) {
-      logger.warn({ userId, reason: error.reason }, 'Enrollment grant refused.');
-      throw forbidden(
-        error.reason === 'expired' ? GRANT_EXPIRED_MESSAGE : GRANT_REFUSED_MESSAGE,
-        ERROR_CODES.enrollmentGrantInvalid,
-      );
-    }
-    throw error;
-  }
-
-  if (subject !== userId) {
-    logger.warn({ userId }, 'Enrollment grant names a different account.');
-    throw forbidden(GRANT_REFUSED_MESSAGE, ERROR_CODES.enrollmentGrantInvalid);
-  }
-}
-
 const REUSED_TOKEN_MESSAGE = 'This session is no longer valid. Sign in again.';
 
 export function createAuthService(deps: { repository: AuthRepository }): AuthService {
@@ -353,9 +303,9 @@ export function createAuthService(deps: { repository: AuthRepository }): AuthSer
    * The last time-window a code was accepted in, per account.
    *
    * A TOTP value is good for at least thirty seconds and, with the ±1 step tolerance, up to ninety, so
-   * without this an observer of one sign-in - a shoulder, a proxy, a screenshot - could replay the digits
-   * they saw and be in. Accepted steps only move forward, which is also what makes an unbind safe: the
-   * entry is deleted, and a key bound later starts from no history at all.
+   * without this an observer of one sign-in or enrollment could replay the digits they saw. Accepted steps
+   * only move forward, which is also what makes an unbind safe: the entry is deleted, and a key bound later
+   * starts from no history at all.
    *
    * It is per process, and that is enough here. This deployment runs one API, the entry is one number per
    * administrator, and the guarantee being bought is "the same code does not open two logins" rather than a
@@ -589,29 +539,16 @@ export function createAuthService(deps: { repository: AuthRepository }): AuthSer
     },
 
     /**
-     * The binding, written once the code proves the key and a grant proves the terminal.
+     * The binding, written once the code proves the key.
      *
      * The secret arrives from the client, because nothing was stored when it was issued. The value has to be
      * canonical 160-bit base32 (the schema refuses anything else), and the write cannot be talked into binding
      * a key that has not produced a matching code, which is why a mistyped scan or an app on the wrong account
      * fails here instead of locking the office out ten minutes later.
      *
-     * What this endpoint no longer accepts is the session on its own. Reaching it takes a bearer token, and on
-     * an unbound account a token is what the password alone buys - so until now the caller's proof that they
-     * were the administrator was the same fact an attacker holding the passphrase already had, and binding a
-     * device was one call away: their own key, their own answer to the challenge that key created. `grant` is
-     * the second, independent fact. It is signed with `JWT_SECRET` and minted only by `npm run db:grant-totp`,
-     * which runs where the connection string lives, so the enrollment now requires the password *and* the
-     * server. Verified here before any write, and bound to this caller: a grant minted for another
-     * administrator is refused by `claims.subject === userId`, which is why one leaked string cannot enroll a
-     * colleague's account.
-     *
-     * **Single-use without a table of spent grants.** Nothing is recorded when the grant is accepted. The
-     * ledger is the binding itself: `bindTotpIfUnbound` carries `WHERE totp_enabled_at IS NULL`, so the first
-     * enrollment to reach it moves the row and every later one - same grant, other grant, other process,
-     * after a restart - reports `already_bound`. That is a guarantee PostgreSQL upholds, which is why a
-     * replay cannot be beaten by restarting the API or by running a second instance of it, and why a wrong
-     * code leaves the grant spendable: a failed verification never reaches the write.
+     * The authenticated administrator proves possession of the new key with a current code. The accepted
+     * time step is recorded in the process-local replay guard, and the database's conditional write remains
+     * authoritative across concurrent requests and API instances.
      *
      * What this endpoint does is treat a binding as the security-relevant change it is. The account stops
      * being one that signs in with a password, so every session opened while it was one is closed in the same
@@ -625,11 +562,13 @@ export function createAuthService(deps: { repository: AuthRepository }): AuthSer
         throw conflict(ALREADY_BOUND_MESSAGE, ERROR_CODES.totpAlreadyBound);
       }
 
-      await requireEnrollmentGrant(form.grant, userId);
-
       const verified = verifyTotpCode(form.secret, form.code);
       if (!verified.ok) {
         logger.warn({ userId }, 'Enrollment code did not match the key.');
+        throw unauthorized(ERROR_CODES.invalidTotpCode, INVALID_TOTP_MESSAGE);
+      }
+      if (!acceptStep(userId, verified.step)) {
+        logger.warn({ userId }, 'Enrollment code was replayed.');
         throw unauthorized(ERROR_CODES.invalidTotpCode, INVALID_TOTP_MESSAGE);
       }
 
@@ -648,7 +587,6 @@ export function createAuthService(deps: { repository: AuthRepository }): AuthSer
         throw conflict(ALREADY_BOUND_MESSAGE, ERROR_CODES.totpAlreadyBound);
       }
 
-      lastAcceptedStep.delete(userId);
       logger.info(
         { userId, revokedSessions: outcome.revokedSessions },
         'Administrator authenticator bound; sessions opened without it revoked.',

@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 
 import { AppShell } from './components/layout/AppShell';
-import { ProtectedRoute } from './components/auth/ProtectedRoute';
+import { ADMIN_ENROLLMENT_PATH, ProtectedRoute } from './components/auth/ProtectedRoute';
 import { LoadingPanel } from './components/ui/feedback';
 import { homePathFor, useSession } from './features/auth/session';
 import {
@@ -17,6 +17,7 @@ import { AccountManagementPage } from './pages/admin/AccountManagementPage';
 import { AdminAccountsPage } from './pages/admin/AdminAccountsPage';
 import { CampusMonitorPage } from './pages/admin/CampusMonitorPage';
 import { DashboardPage } from './pages/admin/DashboardPage';
+import { EnrollAuthenticatorPage } from './pages/admin/EnrollAuthenticatorPage';
 import { ForReleasePage } from './pages/admin/ForReleasePage';
 import { ManualApplicationPage } from './pages/admin/ManualApplicationPage';
 import { PrintIdPage } from './pages/admin/PrintIdPage';
@@ -158,6 +159,11 @@ export function App(): ReactNode {
             </ProtectedRoute>
           }
         />
+        {/* The one administrator address that carries no guard: every other section sends an account with no
+            device bound here, so wrapping it the same way would put the key inside the room it opens. The page
+            reads the session for itself - signed out it goes to the sign-in form, a student goes home, and an
+            account that already has a device goes to the dashboard. */}
+        <Route path={ADMIN_ENROLLMENT_PATH} element={<EnrollAuthenticatorPage />} />
         <Route
           path="/admin/accounts"
           element={

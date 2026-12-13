@@ -55,18 +55,6 @@ export const ERROR_CODES = {
   /** Enrolment: no device is bound, so there is nothing to confirm a code against or remove. */
   totpNotBound: 'TOTP_NOT_BOUND',
   /**
-   * Enrolment: the CLI-minted authorization that first binding a device now needs is absent, spent,
-   * expired, or signed for somebody else's account.
-   *
-   * Its own code rather than {@link unauthorized} because the caller's session is not the problem - an
-   * administrator signed in with a good password and a good token meets this refusal too - and the
-   * interface has to be able to say "go to the server and run `npm run db:grant-totp`", which is a
-   * different instruction from signing in again. It never distinguishes a grant that was altered from one
-   * that ran out for a caller who is not the holder of that grant's string: both answers come from the
-   * signature and the clock, and nothing about the account was read to produce them.
-   */
-  enrollmentGrantInvalid: 'ENROLLMENT_GRANT_INVALID',
-  /**
    * Deployment rule: this service admits an administrator only after a device is bound.
    *
    * 403 rather than 401 because the credential is good - the password was proven, the token is signed, the

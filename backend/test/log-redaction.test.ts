@@ -49,6 +49,12 @@ const DEVICE_KEY = 'qT7Z2xk4mQ9vLb1Hn6Ws3Yd8Fh0Cp5Rt2Kv7Nx4Mq1E';
  */
 const ACCESS_KEY_ID = 'AKIAIOSFODNN7EXAMPLE';
 const SECRET_ACCESS_KEY = 'wJalrXUtnFEMI-K7MDENG-bPxRfiCYEXAMPLEKEY';
+/**
+ * The shape `/auth/totp/setup` issues - 32 unpadded upper-case base32 characters, per
+ * `modules/auth/totp.ts` - invented here for the same reason as the key pair above: the test is about
+ * the path firing, not about a binding that exists.
+ */
+const TOTP_SECRET = 'JBSWY3DPEHPK3PXPTA4B7S7J6H5ABQZE';
 
 describe('log redaction (requirement 17)', () => {
   it('redacts credentials in a pino-http request/response line', () => {
@@ -190,6 +196,43 @@ describe('log redaction (requirement 17)', () => {
     // upload is a log that makes the incident harder to close.
     expect(parsed.bucket).toBe('rh-sti-documents');
     expect(parsed.request.bucket).toBe('rh-sti-documents');
+  });
+
+  it('redacts an authenticator key logged directly and one level down', () => {
+    // The key an administrator enrolls with is handed back by `/auth/totp/setup` so the office can scan
+    // it once, which makes it the one secret in this system that a handler is *given* rather than typed -
+    // and "log the result I just got" is the reflex after an enrollment that will not confirm. Nothing
+    // logs it today; this pins the wall.
+    const line = logThroughRedaction({
+      userId: '8f14e45f-ceea-467a-9c1f-2f4b0d5a1e77',
+      secret: TOTP_SECRET,
+      totpSecret: TOTP_SECRET,
+      enrollment: { secret: TOTP_SECRET, algorithm: 'SHA1', digits: 6 },
+      device: { totpSecret: TOTP_SECRET, boundAt: '2026-12-12T00:00:00Z' },
+    });
+
+    expect(line).not.toContain(TOTP_SECRET);
+
+    const parsed = JSON.parse(line) as {
+      userId: string;
+      secret: string;
+      totpSecret: string;
+      enrollment: Record<string, unknown>;
+      device: Record<string, unknown>;
+    };
+
+    expect(parsed.secret).toBe(REDACTED_SENTINEL);
+    expect(parsed.totpSecret).toBe(REDACTED_SENTINEL);
+    expect(parsed.enrollment.secret).toBe(REDACTED_SENTINEL);
+    // Both spellings, because the API calls it `secret` and the column calls it `totp_secret`: whichever
+    // name a future handler reaches for, the value under it is the key.
+    expect(parsed.device.totpSecret).toBe(REDACTED_SENTINEL);
+    expect(parsed.device.boundAt).toBe('2026-12-12T00:00:00Z');
+    // What an enrollment log needs in order to be actionable survives: whose key it was, and the
+    // parameters that describe the binding rather than open it.
+    expect(parsed.userId).toBe('8f14e45f-ceea-467a-9c1f-2f4b0d5a1e77');
+    expect(parsed.enrollment.algorithm).toBe('SHA1');
+    expect(parsed.enrollment.digits).toBe(6);
   });
 
   it('documents the one-level wildcard limit rather than pretending it is deep', () => {

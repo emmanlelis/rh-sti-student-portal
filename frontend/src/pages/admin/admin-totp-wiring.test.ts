@@ -94,9 +94,10 @@ describe('what the panel sends', () => {
     expect(HOOK.match(/apiPost</gu)).toHaveLength(3);
   });
 
-  it('sends the key exactly once, to the call that stores it', () => {
+  it('sends only the key and code to the call that stores it', () => {
     expect(FLAT_HOOK).toContain("'/api/v1/auth/totp/enable', input");
     expect(FLAT_HOOK).toContain('input: { secret: string; code: string }');
+    expect(FLAT_HOOK).not.toContain('grant');
     expect(FLAT_HOOK).toContain("'/api/v1/auth/totp/disable', { code, }");
     expect(FLAT_HOOK).not.toContain("disable', { secret");
   });
@@ -154,13 +155,27 @@ describe('what the panel shows beside the picture', () => {
   });
 });
 
+describe('what authorizes the write the panel asks for', () => {
+  it('confirms the key with a code and does not request a manual grant', () => {
+    expect(ENROLL).not.toContain('grant');
+    expect(ENROLL).toContain('errorContext="the enrollment"');
+    expect(FLAT).toContain('function confirm(secret: string, code: string): void { enable.mutate(');
+    expect(FLAT_HOOK).toContain('mutationFn: (input: { secret: string; code: string })');
+    expect(HOOK).not.toContain('db:grant-totp');
+  });
+});
+
 describe('what finishing, undoing and walking away cost', () => {
-  it('re-reads the account after a binding instead of assuming one', () => {
-    // The header, the rail and the login rule all come from `user.totpEnabled`. Flipping it locally would
-    // make the screen claim a second factor the server may have refused.
+  it('signs this browser out when the device is bound', () => {
+    // The write that stores the key revokes every session opened on the password alone, this one first of
+    // all. Re-reading the account instead would leave a header claiming a second factor over a cookie the
+    // server has already killed, and a dashboard that drops the office mid-task at the token's expiry.
     expect(FLAT).toContain('onSuccess: () => { close(); onBound(); }');
-    expect(FLAT).toContain('onBound={() => void refresh()}');
-    expect(PAGE).toContain('const { user, signOut, refresh } = useSession();');
+    expect(FLAT).toContain('onBound={() => void signOut()}');
+    expect(FLAT).toContain('onRemoved={() => void signOut()}');
+    expect(PAGE).toContain('const { user, signOut } = useSession();');
+    // ...and the operator is told before the write, not after the door shuts.
+    expect(ENROLL).toContain('signs out every browser working on this account');
   });
 
   it('signs this browser out when the device is removed', () => {

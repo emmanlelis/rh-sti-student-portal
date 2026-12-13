@@ -10,6 +10,7 @@ import { hashPassword } from '../src/modules/auth/password.js';
 import { REFRESH_COOKIE_NAME } from '../src/modules/auth/refresh-token.js';
 import { createAuthRouter } from '../src/modules/auth/routes.js';
 import { createAuthService } from '../src/modules/auth/service.js';
+import { totpCodeAt } from '../src/modules/auth/totp.js';
 import { FakeAuthRepository, studentRow, userRow } from './support/fake-auth-repository.js';
 import {
   makeTestApp,
@@ -92,6 +93,8 @@ function makeThrottledApp(limit: number, totpLimit = 1_000): Express {
       service: createAuthService({ repository: auth }),
       loginAttemptsPerWindow: limit,
       totpVerifyAttemptsPerWindow: totpLimit,
+      // This app is only ever asked about throttling, so it says the portal does not demand a device.
+      adminTotpRequired: false,
     }),
   );
   throttled.use(errorHandler);
@@ -689,6 +692,79 @@ describe('role and ownership gates', () => {
       .send({ status: 'pending' });
 
     expect(response.status).toBe(422);
+  });
+});
+
+describe('what enrollment costs the browser', () => {
+  /** The two calls the enrollment screen makes, in order, returning the confirmation's response. */
+  async function enroll(accessToken: string) {
+    const setup = await request(app)
+      .post(`${API}/auth/totp/setup`)
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send({});
+    if (setup.status !== 200) throw new Error(`Enrollment could not start: ${setup.status}`);
+
+    const secret = setup.body.secret as string;
+    return request(app)
+      .post(`${API}/auth/totp/enable`)
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send({ secret, code: totpCodeAt(secret)! });
+  }
+
+  it('clears the refresh cookie and says the browser has to sign in again', async () => {
+    const login = await request(app)
+      .post(`${API}/auth/login`)
+      .send({ email: admin.email, password: PASSWORD });
+    const cookie = cookieOf(login);
+
+    const enable = await enroll(login.body.accessToken as string);
+
+    expect(enable.status).toBe(200);
+    expect(enable.body).toEqual({
+      totpEnabled: true,
+      revokedSessions: 1,
+      reauthRequired: true,
+    });
+    // The same shape the sign-out route writes, so a client that only knows how to drop a cookie handles
+    // this correctly without learning a new case.
+    expect(cookieOf(enable)).toMatch(/Expires=Thu, 01 Jan 1970|Max-Age=0/);
+
+    const renewed = await request(app).post(`${API}/auth/refresh`).set('Cookie', cookie);
+    expect(renewed.status).toBe(401);
+    expect(repository.liveSessionCount('u-admin')).toBe(0);
+  });
+
+  it('is answered by the token it is revoking, so the enrollment cannot cut itself off', async () => {
+    const login = await request(app)
+      .post(`${API}/auth/login`)
+      .send({ email: admin.email, password: PASSWORD });
+
+    const enable = await enroll(login.body.accessToken as string);
+    expect(enable.status).toBe(200);
+
+    // The access token is stateless, so the call that revoked the session is still served by it - and the
+    // screen needs that to read its own answer. `admin-totp-enforcement-http.test.ts` pins how long it
+    // lasts: the bearer outlives the revocation by `ACCESS_TOKEN_TTL_SECONDS` and no longer.
+    const me = await request(app)
+      .get(`${API}/auth/me`)
+      .set('Authorization', `Bearer ${String(login.body.accessToken)}`);
+    expect(me.status).toBe(200);
+    expect(me.body.user.role).toBe('admin');
+  });
+
+  it('leaves a student signed in on their own cookie', async () => {
+    const login = await request(app)
+      .post(`${API}/auth/login`)
+      .send({ email: juan.email, password: PASSWORD });
+    const studentCookie = cookieOf(login);
+
+    const enable = await enroll(await bearerFor(admin.email));
+    expect(enable.status).toBe(200);
+    expect(enable.body.revokedSessions).toBe(1);
+
+    const renewed = await request(app).post(`${API}/auth/refresh`).set('Cookie', studentCookie);
+    expect(renewed.status).toBe(200);
+    expect(renewed.body.user.id).toBe(juan.id);
   });
 });
 

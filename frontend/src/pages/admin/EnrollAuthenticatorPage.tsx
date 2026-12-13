@@ -60,9 +60,9 @@ export function EnrollAuthenticatorPage(): ReactNode {
     setMode('idle');
   }
 
-  function confirm(secret: string, code: string, grant: string): void {
+  function confirm(secret: string, code: string): void {
     enable.mutate(
-      { secret, code, grant },
+      { secret, code },
       {
         onSuccess: () => {
           // The write closed every session this account had, this browser's included, so the screen does
@@ -84,10 +84,9 @@ export function EnrollAuthenticatorPage(): ReactNode {
             : 'This portal does not currently require an authenticator, so your account works with its password alone. Binding one anyway takes a minute and means a stolen password stops being enough.'}
         </p>
         <p className="mt-2 text-xs text-ink-muted">
-          Enrolling needs two things a password does not give: a code from the app you are adding,
-          and a grant from <span className="font-mono">npm run db:grant-totp</span>, which only runs
-          in a terminal on the server. Nothing is written until a code you type matches the key on
-          the screen, and an enrollment you close halfway leaves the account exactly as it was.
+          Scan the QR code with your authenticator app, then enter its current six-digit code to
+          confirm. Nothing is written until the code matches the key on the screen, and closing an
+          unfinished enrollment leaves the account unchanged.
         </p>
 
         {mode === 'enroll' ? (
