@@ -41,6 +41,7 @@ const USER = {
   passwordHash:
     '$argon2id$v=19$m=65536,t=3,p=4$aaaaaaaaaaaaaaaaaaaaaa$bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
   role: 'admin' as const,
+  isMasterAdmin: false,
   fullName: 'Rosa M. Clavano',
   isActive: true,
   lastLoginAt: null,

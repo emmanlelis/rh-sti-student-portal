@@ -39,6 +39,7 @@ export type AdministratorAccount = {
   readonly email: string;
   readonly fullName: string;
   readonly isActive: boolean;
+  readonly isMasterAdmin: boolean;
   readonly totpEnabled: boolean;
   readonly lastLoginAt: Date | null;
   readonly createdAt: Date;
@@ -49,6 +50,7 @@ type AccountDbRow = {
   email: string;
   full_name: string;
   is_active: boolean;
+  is_master_admin: boolean;
   totp_enabled_at: Date | string | null;
   last_login_at: Date | null;
   created_at: Date;
@@ -59,6 +61,7 @@ const ACCOUNT_COLUMNS = [
   'email',
   'full_name',
   'is_active',
+  'is_master_admin',
   'totp_enabled_at',
   'last_login_at',
   'created_at',
@@ -70,6 +73,7 @@ function toAccount(row: AccountDbRow): AdministratorAccount {
     email: row.email,
     fullName: row.full_name,
     isActive: row.is_active,
+    isMasterAdmin: row.is_master_admin,
     totpEnabled: row.totp_enabled_at !== null,
     lastLoginAt: row.last_login_at,
     createdAt: row.created_at,
@@ -178,6 +182,7 @@ function accountOf(user: UserRow): AdministratorAccount {
     email: user.email,
     fullName: user.fullName,
     isActive: user.isActive,
+    isMasterAdmin: user.isMasterAdmin,
     totpEnabled: user.totpEnabled,
     lastLoginAt: user.lastLoginAt,
     createdAt: user.createdAt,
@@ -201,6 +206,7 @@ export type SetAccessOutcome =
   | { readonly kind: 'unchanged'; readonly account: AdministratorAccount }
   | { readonly kind: 'self_action' }
   | { readonly kind: 'last_active_administrator' }
+  | { readonly kind: 'master_protected' }
   | { readonly kind: 'unknown_account' }
   | { readonly kind: 'not_an_administrator' };
 
@@ -243,6 +249,7 @@ export async function setAdministratorAccess(
     // is a fact about a deleted account that no caller needs.
     if (!row || row.deleted_at !== null) return { kind: 'unknown_account' };
     if (row.role !== 'admin') return { kind: 'not_an_administrator' };
+    if (row.is_master_admin) return { kind: 'master_protected' };
 
     const account = toAccount(row);
     const wantsActive = input.status === 'active';
@@ -525,6 +532,7 @@ export function describeRecoveryOutcome(outcome: RecoveryOutcome): AccountReport
  */
 export type AdministratorAccountStore = {
   list(): Promise<AdministratorAccount[]>;
+  isMasterAdministrator(userId: string): Promise<boolean>;
   add(request: NewAdministratorRequest): Promise<AddAdministratorOutcome>;
   setAccess(input: SetAccessInput): Promise<SetAccessOutcome>;
   recover(input: RecoveryInput): Promise<RecoveryOutcome>;
@@ -533,6 +541,13 @@ export type AdministratorAccountStore = {
 export function createAdministratorAccountStore(db: Knex): AdministratorAccountStore {
   return {
     list: () => listAdministratorAccounts(db),
+    async isMasterAdministrator(userId) {
+      const row = await db('users')
+        .where({ id: userId, role: 'admin', is_master_admin: true, is_active: true })
+        .whereNull('deleted_at')
+        .first('id');
+      return row !== undefined;
+    },
     add: (request) => addAdministratorAccount(db, request),
     setAccess: (input) => setAdministratorAccess(db, input),
     recover: (input) => recoverAdministratorPassword(db, input),

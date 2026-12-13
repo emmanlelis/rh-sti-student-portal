@@ -818,6 +818,7 @@ export class FakeAuthRepository implements AuthRepository {
       email,
       passwordHash: input.passwordHash,
       role: 'student',
+      isMasterAdmin: false,
       fullName: input.fullName,
       isActive: true,
       lastLoginAt: null,
@@ -989,6 +990,7 @@ export function userRow(overrides: Partial<UserRow> & { id: string; email: strin
     // placeholder only has to be non-blank for the rows nobody logs into.
     passwordHash: '$argon2id$v=19$m=65536,t=3,p=4$AAAAAAAAAAAAAAAAAAAAAA$placeholder',
     role: 'student',
+    isMasterAdmin: false,
     fullName: 'Test Student',
     isActive: true,
     lastLoginAt: null,

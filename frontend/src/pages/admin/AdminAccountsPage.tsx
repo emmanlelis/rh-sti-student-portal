@@ -75,7 +75,7 @@ export function AdminAccountsPage(): ReactNode {
         </p>
       </header>
 
-      <AdministratorsSection meId={user?.id ?? null} />
+      <AdministratorsSection meId={user?.id ?? null} canManage={user?.isMasterAdmin ?? false} />
 
       <section className="rounded-lg border border-hairline bg-surface p-4 shadow-xs">
         <h2 className="text-sm font-semibold text-ink">Signed in</h2>
@@ -144,13 +144,17 @@ function refusalOf(error: unknown): string | null {
 /**
  * The list, the add, and the switch.
  *
- * `meId` is the only difference between a row and its neighbour, and it is not decoration: the account
- * reading the screen is the one account this surface will not shut off, so its row says "signed in now"
- * where every other row has a button. Nothing else about the rows differs - which is why the last-active
- * guard is left to the server rather than worked out from a count that a colleague's click may have
- * already changed.
+ * The server-provided Master flag gates every mutation here. The Master row itself has no status control,
+ * and the current account is labelled separately; last-active and session-revocation rules remain server
+ * decisions rather than counts predicted by the screen.
  */
-function AdministratorsSection({ meId }: { readonly meId: string | null }): ReactNode {
+function AdministratorsSection({
+  meId,
+  canManage,
+}: {
+  readonly meId: string | null;
+  readonly canManage: boolean;
+}): ReactNode {
   const list = useAdministratorList();
   const access = useAdministratorStatus();
   const [adding, setAdding] = useState(false);
@@ -167,6 +171,8 @@ function AdministratorsSection({ meId }: { readonly meId: string | null }): Reac
   }
 
   function press(row: WireAdministrator): void {
+    if (!canManage || row.isMasterAdmin) return;
+
     // Two clicks to take a colleague's access away and one to hand it back, because only the first is a
     // decision the office cannot undo by typing.
     if (row.status === 'active' && armed !== row.id) {
@@ -185,11 +191,12 @@ function AdministratorsSection({ meId }: { readonly meId: string | null }): Reac
         <div>
           <h2 className="text-sm font-semibold text-ink">Administrators</h2>
           <p className="mt-1 text-sm text-ink-muted">
-            Switching an account off ends it at once: the sign-in sessions are revoked, and a tab
-            that is already open stops opening anything on its next request.
+            {canManage
+              ? 'Switching an account off ends it at once: sign-in sessions are revoked, and a tab that is already open stops opening anything on its next request.'
+              : 'You can view administrator accounts. Only the Master Administrator can add, disable or reactivate accounts.'}
           </p>
         </div>
-        {off || list.isError ? null : (
+        {!canManage || off || list.isError ? null : (
           <button
             type="button"
             onClick={() => {
@@ -233,6 +240,7 @@ function AdministratorsSection({ meId }: { readonly meId: string | null }): Reac
               key={row.id}
               row={row}
               isSelf={row.id === meId}
+              canManage={canManage}
               armed={armed === row.id}
               pending={access.isPending}
               onSwitch={() => press(row)}
@@ -246,7 +254,8 @@ function AdministratorsSection({ meId }: { readonly meId: string | null }): Reac
         <div className="mt-3">
           <EmptyPanel>
             No administrator account is listed. The first one is created from the server with{' '}
-            <code>db:provision-admin</code>; after that, accounts are added here.
+            <code>db:provision-admin</code>; after that, the Master Administrator can add accounts
+            here.
           </EmptyPanel>
         </div>
       ) : null}
@@ -274,7 +283,7 @@ function AdministratorsSection({ meId }: { readonly meId: string | null }): Reac
         </p>
       ) : null}
 
-      {adding ? (
+      {adding && canManage ? (
         <AddPanel
           onCancel={closeAdd}
           onAdded={(name) => {
@@ -309,6 +318,7 @@ function AdministratorsSection({ meId }: { readonly meId: string | null }): Reac
 function AdministratorRow({
   row,
   isSelf,
+  canManage,
   armed,
   pending,
   onSwitch,
@@ -316,6 +326,7 @@ function AdministratorRow({
 }: {
   readonly row: WireAdministrator;
   readonly isSelf: boolean;
+  readonly canManage: boolean;
   readonly armed: boolean;
   readonly pending: boolean;
   readonly onSwitch: () => void;
@@ -327,6 +338,11 @@ function AdministratorRow({
         <p className="text-sm text-ink">
           <span className="font-semibold">{row.fullName}</span>
           <span className="text-ink-muted"> · {row.email}</span>
+          {row.isMasterAdmin ? (
+            <span className="ml-2 rounded bg-brand-50 px-1.5 py-0.5 text-xs font-medium text-ink">
+              Master Administrator
+            </span>
+          ) : null}
           {row.status === 'disabled' ? (
             <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-ink-muted">
               switched off
@@ -342,7 +358,7 @@ function AdministratorRow({
       <div className="flex shrink-0 gap-2">
         {isSelf ? (
           <span className="py-1.5 text-sm text-ink-muted">signed in now</span>
-        ) : row.status === 'active' ? (
+        ) : !canManage || row.isMasterAdmin ? null : row.status === 'active' ? (
           armed ? (
             <>
               <button

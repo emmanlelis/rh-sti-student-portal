@@ -72,6 +72,7 @@ export type PublicUser = {
   readonly email: string;
   readonly fullName: string;
   readonly role: UserRole;
+  readonly isMasterAdmin: boolean;
   readonly isActive: boolean;
   readonly lastLoginAt: Date | null;
   /**
@@ -224,6 +225,7 @@ function toPublicUser(user: UserRow): PublicUser {
     email: user.email,
     fullName: user.fullName,
     role: user.role,
+    isMasterAdmin: user.isMasterAdmin,
     isActive: user.isActive,
     lastLoginAt: user.lastLoginAt,
     totpEnabled: user.totpEnabled,

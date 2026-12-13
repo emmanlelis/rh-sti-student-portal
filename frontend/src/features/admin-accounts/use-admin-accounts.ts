@@ -43,6 +43,7 @@ export type WireAdministrator = {
   readonly email: string;
   readonly fullName: string;
   readonly status: AdministratorStatus;
+  readonly isMasterAdmin: boolean;
   readonly totpEnabled: boolean;
   readonly lastLoginAt: string | null;
   readonly createdAt: string;

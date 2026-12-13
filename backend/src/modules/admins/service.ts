@@ -21,6 +21,7 @@ export type AdministratorAccountView = {
   readonly email: string;
   readonly fullName: string;
   readonly status: AdministratorStatus;
+  readonly isMasterAdmin: boolean;
   readonly totpEnabled: boolean;
   readonly lastLoginAt: Date | null;
   readonly createdAt: Date;
@@ -32,6 +33,7 @@ function toView(account: AdministratorAccount): AdministratorAccountView {
     email: account.email,
     fullName: account.fullName,
     status: account.isActive ? 'active' : 'disabled',
+    isMasterAdmin: account.isMasterAdmin,
     totpEnabled: account.totpEnabled,
     lastLoginAt: account.lastLoginAt,
     createdAt: account.createdAt,
@@ -73,6 +75,13 @@ export function createAdminAccountsService(deps: {
     }
   }
 
+  async function requireMasterAdministrator(actor: Actor): Promise<void> {
+    requireAdministrator(actor);
+    if (!(await store.isMasterAdministrator(actor.userId))) {
+      throw forbidden('Only the Master Administrator can manage administrator accounts.');
+    }
+  }
+
   return {
     async list(actor) {
       requireAdministrator(actor);
@@ -90,7 +99,7 @@ export function createAdminAccountsService(deps: {
      * request was well-formed and the database is what said no.
      */
     async create(actor, form) {
-      requireAdministrator(actor);
+      await requireMasterAdministrator(actor);
 
       const outcome = await store.add(form);
       switch (outcome.kind) {
@@ -121,7 +130,7 @@ export function createAdminAccountsService(deps: {
      * student account that an administrator has no need to learn.
      */
     async setStatus(actor, administratorId, status) {
-      requireAdministrator(actor);
+      await requireMasterAdministrator(actor);
 
       const outcome = await store.setAccess({
         administratorId,
@@ -148,6 +157,8 @@ export function createAdminAccountsService(deps: {
             'This is the only administrator account that can sign in. Add or restore another one first.',
             ERROR_CODES.administratorLastActive,
           );
+        case 'master_protected':
+          throw forbidden('The Master Administrator account cannot be changed.');
         case 'unknown_account':
         case 'not_an_administrator':
           throw new NotFoundError('Administrator account');

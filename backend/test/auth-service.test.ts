@@ -130,16 +130,39 @@ describe('sign-in', () => {
       'fullName',
       'id',
       'isActive',
+      'isMasterAdmin',
       'lastLoginAt',
       'role',
       'totpEnabled',
     ]);
+    expect(session.user.isMasterAdmin).toBe(false);
 
     expect(await verifyAccessToken(session.accessToken)).toEqual({
       subject: 'u-student',
       role: 'student',
       email: STUDENT_EMAIL,
       fullName: 'Test Student',
+    });
+  });
+
+  it('publishes the persisted Master flag without changing the operational role', async () => {
+    repository.addUser(
+      userRow({
+        id: 'u-master',
+        email: 'master@rh-sti.edu.ph',
+        passwordHash: storedHash,
+        role: 'admin',
+        isMasterAdmin: true,
+      }),
+    );
+
+    const outcome = sessionOf(
+      await service.login({ credential: 'master@rh-sti.edu.ph', password: PASSWORD }, CLIENT),
+    );
+
+    expect(outcome.session.user).toMatchObject({
+      role: 'admin',
+      isMasterAdmin: true,
     });
   });
 

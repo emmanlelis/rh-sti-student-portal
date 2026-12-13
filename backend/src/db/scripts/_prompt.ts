@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 
 /**
- * The terminal side of `provision-admin`.
+ * The terminal side of every command that asks for a credential.
  *
  * Two things have to be true of a prompt that asks for a password: what the operator types
  * must not stay on the screen, and the characters must not reach a log, a capture or a
@@ -64,7 +64,7 @@ type WriteStream = NodeJS.WritableStream & { isTTY?: boolean; columns?: number }
 export class NotInteractiveError extends Error {
   constructor() {
     super(
-      'Provisioning asks for a password, so it runs only on an attached terminal. Start it with `npm run db:provision-admin` in a shell you are typing into, or `docker exec -it <container> npm run db:provision-admin`. Credentials are never read from the environment or from arguments, and this command will not accept them piped in.',
+      'These commands ask for a credential, so they run only on an attached terminal. Start one with `npm run <script>` - for example `npm run db:provision-admin` - in a shell you are typing into, or with `docker exec -it <container> npm run <script>`. Credentials are never read from the environment or from arguments, and no such command will accept them piped in.',
     );
     this.name = 'NotInteractiveError';
   }

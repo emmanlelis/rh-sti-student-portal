@@ -86,6 +86,15 @@ describe('whose rule the boxes obey', () => {
     expect(PAGE).toContain('PASSWORD_MIN_LENGTH');
   });
 });
+describe('Master Administrator controls', () => {
+  it('hides account mutations from regular Admins and hides Master status controls', () => {
+    expect(PAGE).toContain('canManage={user?.isMasterAdmin ?? false}');
+    expect(PAGE).toContain('{!canManage || off || list.isError ? null : (');
+    expect(PAGE).toContain('{adding && canManage ? (');
+    expect(PAGE).toContain('!canManage || row.isMasterAdmin');
+    expect(HOOK).toContain('readonly isMasterAdmin: boolean;');
+  });
+});
 
 describe('what the section says about itself', () => {
   it('is no longer a placeholder', () => {

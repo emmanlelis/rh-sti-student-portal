@@ -15,6 +15,7 @@ export type UserRow = {
   readonly email: string;
   readonly passwordHash: string;
   readonly role: UserRole;
+  readonly isMasterAdmin: boolean;
   readonly fullName: string;
   readonly isActive: boolean;
   readonly lastLoginAt: Date | null;
@@ -42,6 +43,7 @@ type UserDbRow = {
   email: string;
   password_hash: string;
   role: string;
+  is_master_admin: boolean;
   full_name: string;
   is_active: boolean;
   last_login_at: Date | null;
@@ -55,6 +57,7 @@ function toUser(row: UserDbRow): UserRow {
     email: row.email,
     passwordHash: row.password_hash,
     role: row.role as UserRole,
+    isMasterAdmin: row.is_master_admin,
     fullName: row.full_name,
     isActive: row.is_active,
     lastLoginAt: row.last_login_at,
