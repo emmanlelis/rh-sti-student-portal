@@ -26,6 +26,22 @@ export type AppOptions = {
    * order a running pilot uses, rather than something asserted about a router nobody assembled.
    */
   readonly portalDistDir?: string;
+  /**
+   * Whether this app serves the administrator-accounts surface.
+   *
+   * Defaults to `ADMIN_MANAGEMENT_ENABLED`, which is the deployment's answer. A test names it to prove
+   * both shapes - the portal that 404s `/admins` and the office service that answers it - without
+   * editing the environment the whole suite boots under.
+   */
+  readonly adminManagementEnabled?: boolean;
+  /**
+   * Whether this deployment requires every administrator to have an authenticator bound.
+   *
+   * Defaults to `ADMIN_TOTP_REQUIRED`. Set on the hosted admin portal, left off on the public student portal
+   * and on a development machine. Like the option above it, a test names it to get both behaviours without
+   * editing the environment the suite boots under.
+   */
+  readonly adminTotpRequired?: boolean;
 };
 
 /**
@@ -102,7 +118,13 @@ export function createApp(deps: ApiDependencies | null = null, options: AppOptio
     }),
   );
 
-  app.use('/api/v1', createApiRouter(deps));
+  app.use(
+    '/api/v1',
+    createApiRouter(deps, {
+      adminManagementEnabled: options.adminManagementEnabled,
+      adminTotpRequired: options.adminTotpRequired,
+    }),
+  );
 
   // Infrastructure probes conventionally hit the bare path, so the same router is
   // aliased there instead of duplicating handlers.

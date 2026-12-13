@@ -74,8 +74,19 @@ export interface UsersRepository {
   countByRole(role: UserRole): Promise<number>;
   /** The authenticator key, or null. The only read in the codebase allowed to name this column. */
   findTotpSecret(userId: string): Promise<string | null>;
-  /** Binds and confirms in one statement, which is what `users_totp_binding_coherent` requires. */
-  bindTotp(userId: string, secret: string): Promise<void>;
+  /**
+   * Binds the key only while the account holds none, and says whether the row moved.
+   *
+   * The guard is the statement, not a read before it: `totp_enabled_at IS NULL` sits in the same UPDATE as
+   * the write, so two enrollment calls that race have one winner - PostgreSQL re-evaluates the predicate for
+   * the blocked statement after the first commits, and the loser moves 0 rows. That is what lets the caller
+   * make the binding and the session revocation one transaction without a lock of its own.
+   *
+   * `users_totp_binding_coherent` needs both columns set together and `users_totp_admin_only` needs the role,
+   * which is why `role` and `deleted_at` are in the WHERE as well: an account that stopped being a live
+   * administrator cannot be bound by an enrollment that arrived after it was withdrawn.
+   */
+  bindTotpIfUnbound(userId: string, secret: string): Promise<boolean>;
   clearTotp(userId: string): Promise<void>;
 }
 
@@ -136,10 +147,13 @@ export function createUsersRepository(db: Knex): UsersRepository {
       return row?.totp_secret ?? null;
     },
 
-    async bindTotp(userId, secret) {
-      await db('users')
-        .update({ totp_secret: secret, totp_enabled_at: db.fn.now() })
-        .where({ id: userId });
+    async bindTotpIfUnbound(userId, secret) {
+      const moved = await live(db)
+        .where({ id: userId, role: 'admin' })
+        .whereNull('totp_enabled_at')
+        .update({ totp_secret: secret, totp_enabled_at: db.fn.now() });
+
+      return Number(moved) === 1;
     },
 
     async clearTotp(userId) {

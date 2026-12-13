@@ -26,8 +26,11 @@ import { createUsersRepository, isUniqueViolation, type UserRow } from './reposi
  * The full name reaches `users.full_name`, whose only rule is `users_full_name_present`.
  * 80 is the ceiling the auth forms use for a person's name, restated here rather than
  * imported because `auth/schemas.ts` keeps its field builders private to the HTTP contract.
+ *
+ * Exported because the account the office adds from a screen is the same kind of account as the
+ * one provisioned from a terminal: one name rule, read by both doors rather than written twice.
  */
-const fullNameSchema = z
+export const administratorFullNameSchema = z
   .string()
   .trim()
   .min(1, 'The administrator needs a name.')
@@ -47,7 +50,7 @@ export const initialAdminRequestSchema = z
     email: emailSchema,
     password: passwordSchema,
     confirmPassword: z.string(),
-    fullName: fullNameSchema,
+    fullName: administratorFullNameSchema,
   })
   .refine((values) => values.password === values.confirmPassword, {
     path: ['confirmPassword'],

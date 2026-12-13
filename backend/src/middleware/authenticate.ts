@@ -4,7 +4,8 @@ import { AccessTokenError, verifyAccessToken } from '../modules/auth/access-toke
 import { ERROR_CODES, unauthorized } from '../http/errors.js';
 import { setPrincipal } from '../http/request-context.js';
 
-function readBearerToken(request: Request): string | null {
+/** Exported for `administrator-live.ts`, which has to read the same header before any route runs. */
+export function readBearerToken(request: Request): string | null {
   const header = request.headers.authorization;
   if (typeof header !== 'string') return null;
 

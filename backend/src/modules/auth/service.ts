@@ -9,6 +9,7 @@ import { accessTokenTtlSeconds } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
 import { ERROR_CODES, conflict, forbidden, unauthorized } from '../../http/errors.js';
 import { signAccessToken, type Principal } from './access-token.js';
+import { EnrollmentGrantError, verifyEnrollmentGrant } from './enrollment-grant.js';
 import {
   MfaChallengeError,
   mfaChallengeTtlSeconds,
@@ -159,7 +160,18 @@ export type TotpSetup = {
   readonly periodSeconds: number;
 };
 
-export type TotpStatus = { readonly totpEnabled: boolean };
+/**
+ * What the confirmation call answers with: the fact the office asked for, and the count of the logins it
+ * just cost them.
+ *
+ * `reauthRequired` is not carried here because it is not a fact about the account - it is the route's
+ * sentence about the cookie it is clearing. The service reports the sessions it closed; the route says what
+ * that means for the browser holding the response.
+ */
+export type TotpEnrollment = {
+  readonly totpEnabled: true;
+  readonly revokedSessions: number;
+};
 
 export type AuthService = {
   registerStudent(form: RegisterStudentForm, client: SessionClient): Promise<NewSession>;
@@ -171,13 +183,32 @@ export type AuthService = {
   completeMfaLogin(form: TotpVerifyForm, client: SessionClient): Promise<NewSession>;
   /** Begins enrollment for the signed-in administrator. Writes nothing. */
   beginTotpSetup(userId: string): Promise<TotpSetup>;
-  /** Binds the device, proving the key works first. */
-  confirmTotpSetup(userId: string, form: TotpEnableForm): Promise<TotpStatus>;
+  /** Binds the device, proving the key works first, and closes the sessions opened without it. */
+  confirmTotpSetup(userId: string, form: TotpEnableForm): Promise<TotpEnrollment>;
   /** Unbinds the device, proven by a live code, and signs the account out everywhere. */
   disableTotp(userId: string, form: TotpDisableForm): Promise<{ revokedSessions: number }>;
   refresh(rawToken: string | null, client: SessionClient): Promise<NewSession>;
   logout(rawToken: string | null): Promise<void>;
   currentUser(userId: string): Promise<CurrentUser>;
+  /**
+   * Whether an administrator's account still permits the access token it already holds.
+   *
+   * The read behind `requireLiveAdministrator`: an access token is signed for its whole lifetime, so the
+   * only way a colleague's decision to shut an account off can reach a request already in flight is to ask
+   * the row each time. Three facts count as no - the row is gone (a deleted account), `is_active` is off,
+   * or the row is not an administrator at all, which would mean the token and the database disagree.
+   */
+  administratorIsLive(userId: string): Promise<boolean>;
+  /**
+   * Whether an administrator's account has a device bound to it right now.
+   *
+   * The read behind `requireTotpEnrollment`, and the same row the gate above reads for a different fact. Only
+   * a confirmed binding counts: `totp_enabled_at` is written in the same statement as the secret, and only
+   * after a code produced by that key matched, so an enrollment somebody opened and abandoned answers false
+   * - which is the whole reason the deployment rule can be stated as "a device is bound" and mean it.
+   * A missing row answers false too, and fails closed; the liveness gate would already have refused it.
+   */
+  administratorHasAuthenticator(userId: string): Promise<boolean>;
   changePassword(userId: string, form: ChangePasswordForm): Promise<{ revokedSessions: number }>;
   /**
    * Replaces an administrator's own credential without the current one, and signs that account out
@@ -240,6 +271,17 @@ export const INVALID_CREDENTIALS_MESSAGE = 'Email, student ID number or password
 export const INVALID_TOTP_MESSAGE = 'That code is not valid, or has expired. Try the next one.';
 
 /**
+ * The one sentence two different guards say, because they refuse the same thing at two different moments.
+ *
+ * `beginTotpSetup` and `confirmTotpSetup` both refuse a second device on an account that has one: once from
+ * the row read before the key is even issued, and once from the write itself when another enrollment won the
+ * race. The office's fix is the same in both cases - remove the device first - so a wording difference would
+ * only invite the question of which refusal was real.
+ */
+const ALREADY_BOUND_MESSAGE =
+  'This account already has an authenticator. Remove it before adding another.';
+
+/**
  * The password was proven, but the ticket that proved it is spent.
  *
  * Nothing about the account is named here, because nothing about the account was consulted: the answer comes
@@ -251,6 +293,56 @@ export const MFA_CHALLENGE_MESSAGE =
 
 /** The label an authenticator app shows in its list, next to the administrator's address. */
 const TOTP_ISSUER = 'RH-STI';
+
+/**
+ * The enrollment is refused because the server was not asked.
+ *
+ * One sentence for three facts - a grant this API never signed, a grant whose ten minutes ran out under a
+ * different claim than expiry, and a grant signed for somebody else's account - because the caller's next
+ * move is identical in all three cases and because the differences are only ever informative to whoever is
+ * guessing at signatures. The expired case keeps its own wording, since that one is not the operator's
+ * mistake: they minted in time and were slow at the browser.
+ */
+const GRANT_REFUSED_MESSAGE =
+  'Enrolling a device needs a grant from the server. Run npm run db:grant-totp and paste it in.';
+
+const GRANT_EXPIRED_MESSAGE =
+  'That enrollment grant has expired. Run npm run db:grant-totp again and paste the new one.';
+
+/**
+ * The second fact an enrollment needs, checked against the caller who is making it.
+ *
+ * Runs before the code is verified and before anything is written, so a request that will not bind a device
+ * costs one signature check. Two properties are worth naming, because both are the reason this is a
+ * separate step rather than a longer condition on the UPDATE below: the *audience* is what stops a stolen
+ * 15-minute access token from being presented as an enrollment grant (and stops a leaked grant from opening
+ * the API), and `claims.subject === userId` is what stops one administrator's grant from binding another's
+ * device - the grant names the person the terminal authorized, and the session names the person typing.
+ *
+ * It logs the refusal and not the string. A grant is a credential while it is live, and a log line is the
+ * one place this deployment cannot control who reads it later.
+ */
+async function requireEnrollmentGrant(grant: string, userId: string): Promise<void> {
+  let subject: string;
+
+  try {
+    subject = (await verifyEnrollmentGrant(grant)).subject;
+  } catch (error) {
+    if (error instanceof EnrollmentGrantError) {
+      logger.warn({ userId, reason: error.reason }, 'Enrollment grant refused.');
+      throw forbidden(
+        error.reason === 'expired' ? GRANT_EXPIRED_MESSAGE : GRANT_REFUSED_MESSAGE,
+        ERROR_CODES.enrollmentGrantInvalid,
+      );
+    }
+    throw error;
+  }
+
+  if (subject !== userId) {
+    logger.warn({ userId }, 'Enrollment grant names a different account.');
+    throw forbidden(GRANT_REFUSED_MESSAGE, ERROR_CODES.enrollmentGrantInvalid);
+  }
+}
 
 const REUSED_TOKEN_MESSAGE = 'This session is no longer valid. Sign in again.';
 
@@ -480,10 +572,7 @@ export function createAuthService(deps: { repository: AuthRepository }): AuthSer
     async beginTotpSetup(userId) {
       const user = await requireAdministrator(userId);
       if (user.totpEnabled) {
-        throw conflict(
-          'This account already has an authenticator. Remove it before adding another.',
-          ERROR_CODES.totpAlreadyBound,
-        );
+        throw conflict(ALREADY_BOUND_MESSAGE, ERROR_CODES.totpAlreadyBound);
       }
 
       const secret = generateTotpSecret();
@@ -500,24 +589,43 @@ export function createAuthService(deps: { repository: AuthRepository }): AuthSer
     },
 
     /**
-     * The binding, written once the code proves the key.
+     * The binding, written once the code proves the key and a grant proves the terminal.
      *
-     * The secret arrives from the client, because nothing was stored when it was issued. That is not the
-     * opening it looks like: the value has to be canonical 160-bit base32 (the schema refuses anything
-     * else), and whoever can reach this endpoint is already holding an administrator's session - so a key
-     * chosen on that side of the wire would let an attacker pick a code they can compute, which is worth
-     * exactly nothing next to the access they already have. The one thing the write cannot be talked into
-     * is binding a key that has not produced a matching code, which is why a mistyped scan or an app on the
-     * wrong account fails here instead of locking the office out ten minutes later.
+     * The secret arrives from the client, because nothing was stored when it was issued. The value has to be
+     * canonical 160-bit base32 (the schema refuses anything else), and the write cannot be talked into binding
+     * a key that has not produced a matching code, which is why a mistyped scan or an app on the wrong account
+     * fails here instead of locking the office out ten minutes later.
+     *
+     * What this endpoint no longer accepts is the session on its own. Reaching it takes a bearer token, and on
+     * an unbound account a token is what the password alone buys - so until now the caller's proof that they
+     * were the administrator was the same fact an attacker holding the passphrase already had, and binding a
+     * device was one call away: their own key, their own answer to the challenge that key created. `grant` is
+     * the second, independent fact. It is signed with `JWT_SECRET` and minted only by `npm run db:grant-totp`,
+     * which runs where the connection string lives, so the enrollment now requires the password *and* the
+     * server. Verified here before any write, and bound to this caller: a grant minted for another
+     * administrator is refused by `claims.subject === userId`, which is why one leaked string cannot enroll a
+     * colleague's account.
+     *
+     * **Single-use without a table of spent grants.** Nothing is recorded when the grant is accepted. The
+     * ledger is the binding itself: `bindTotpIfUnbound` carries `WHERE totp_enabled_at IS NULL`, so the first
+     * enrollment to reach it moves the row and every later one - same grant, other grant, other process,
+     * after a restart - reports `already_bound`. That is a guarantee PostgreSQL upholds, which is why a
+     * replay cannot be beaten by restarting the API or by running a second instance of it, and why a wrong
+     * code leaves the grant spendable: a failed verification never reaches the write.
+     *
+     * What this endpoint does is treat a binding as the security-relevant change it is. The account stops
+     * being one that signs in with a password, so every session opened while it was one is closed in the same
+     * transaction that writes the key - the same rule `disableTotp` applies in the other direction. A partial
+     * failure is not reachable: either the guard bound the device and the sessions went with it, or nothing
+     * moved and the caller is told which.
      */
     async confirmTotpSetup(userId, form) {
       const user = await requireAdministrator(userId);
       if (user.totpEnabled) {
-        throw conflict(
-          'This account already has an authenticator. Remove it before adding another.',
-          ERROR_CODES.totpAlreadyBound,
-        );
+        throw conflict(ALREADY_BOUND_MESSAGE, ERROR_CODES.totpAlreadyBound);
       }
+
+      await requireEnrollmentGrant(form.grant, userId);
 
       const verified = verifyTotpCode(form.secret, form.code);
       if (!verified.ok) {
@@ -525,11 +633,28 @@ export function createAuthService(deps: { repository: AuthRepository }): AuthSer
         throw unauthorized(ERROR_CODES.invalidTotpCode, INVALID_TOTP_MESSAGE);
       }
 
-      await repository.bindTotp(userId, form.secret);
-      lastAcceptedStep.delete(userId);
-      logger.info({ userId }, 'Administrator authenticator bound.');
+      const outcome = await repository.bindTotpAndRevokeSessions(userId, form.secret);
 
-      return { totpEnabled: true };
+      if (outcome.kind === 'not_an_administrator') {
+        // The row is no longer an administrator's the schema would bind: soft-deleted, or moved to a student
+        // role while this call was in flight. The same sentence `requireAdministrator` uses, because the
+        // caller's problem is identical.
+        throw forbidden('Only an administrator account can hold an authenticator.');
+      }
+      if (outcome.kind === 'already_bound') {
+        // A second enrollment won the guard between the read above and the write. Nothing was bound and no
+        // session was closed by this call, and the office's answer is the same as for the pre-check.
+        logger.warn({ userId }, 'Enrollment lost the race against another binding.');
+        throw conflict(ALREADY_BOUND_MESSAGE, ERROR_CODES.totpAlreadyBound);
+      }
+
+      lastAcceptedStep.delete(userId);
+      logger.info(
+        { userId, revokedSessions: outcome.revokedSessions },
+        'Administrator authenticator bound; sessions opened without it revoked.',
+      );
+
+      return { totpEnabled: true, revokedSessions: outcome.revokedSessions };
     },
 
     /**
@@ -540,10 +665,9 @@ export function createAuthService(deps: { repository: AuthRepository }): AuthSer
      * what an attacker who found a laptop would have. Without the code, `POST /auth/totp/disable` would be
      * a one-call downgrade of the protection the other three endpoints exist to add.
      *
-     * Sessions die with the binding. That is the direction of the asymmetry in `confirmTotpSetup`, where
-     * adding a device leaves the running session alone: a session that was opened under two factors keeps
-     * running under two factors, and one that is opened under one is signed out so the office can decide
-     * whether it wants that.
+     * Sessions die with the binding, and this has no longer been the only direction of that rule: since the
+     * enrollment revokes too, adding a device closes what the older sessions were - so an account is never
+     * running under weaker proof than the one it currently requires.
      */
     async disableTotp(userId, form) {
       await requireAdministrator(userId);
@@ -649,6 +773,16 @@ export function createAuthService(deps: { repository: AuthRepository }): AuthSer
         user: toPublicUser(user),
         student: student && account ? toPublicStudent(student, account.status) : null,
       };
+    },
+
+    async administratorIsLive(userId) {
+      const user = await repository.findUserById(userId);
+      return user !== null && user.isActive && user.role === 'admin';
+    },
+
+    async administratorHasAuthenticator(userId) {
+      const user = await repository.findUserById(userId);
+      return user !== null && user.totpEnabled;
     },
 
     async changePassword(userId, form) {

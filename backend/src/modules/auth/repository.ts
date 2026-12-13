@@ -64,9 +64,24 @@ export interface AuthRepository {
   revokeSessionFamily(familyId: string): Promise<number>;
   revokeAllSessions(userId: string): Promise<number>;
   findTotpSecret(userId: string): Promise<string | null>;
-  bindTotp(userId: string, secret: string): Promise<void>;
+  /** The binding and the sessions it closes, in one transaction. See `TotpBindingOutcome`. */
+  bindTotpAndRevokeSessions(userId: string, secret: string): Promise<TotpBindingOutcome>;
   clearTotp(userId: string): Promise<void>;
 }
+
+/**
+ * What the enrollment write did, told honestly enough for the caller to answer with.
+ *
+ * `bound` carries how many sessions the account had, because the response has to say so and a count read
+ * after the revocation is always zero. The two refusals both mean "nothing was written, and no session was
+ * closed": the guard in the UPDATE matched no row, and the re-read inside the same transaction names which
+ * invariant moved - the account gained a device while this call was in flight, or is no longer one the
+ * schema lets hold a key.
+ */
+export type TotpBindingOutcome =
+  | { readonly kind: 'bound'; readonly revokedSessions: number }
+  | { readonly kind: 'already_bound' }
+  | { readonly kind: 'not_an_administrator' };
 
 type SessionDbRow = {
   id: string;
@@ -265,11 +280,48 @@ export function createAuthRepository(db: Knex): AuthRepository {
         .update({ revoked_at: db.fn.now() });
     },
 
-    // The binding lives on the login row, so the users repository owns it; these three are delegation,
+    // The binding lives on the login row, so the users repository owns it; these two reads are delegation,
     // not a second read path. `findTotpSecret` is the only function in the system that returns the key.
     findTotpSecret: (userId) => users.findTotpSecret(userId),
-    bindTotp: (userId, secret) => users.bindTotp(userId, secret),
     clearTotp: (userId) => users.clearTotp(userId),
+
+    /**
+     * A device bound and the older sessions closed, or neither.
+     *
+     * Both tables move because the rule spans them: `confirmTotpSetup` is the moment an account becomes
+     * one that signs in with two factors, and a session opened under one factor must not survive into the
+     * account that now requires two. Split across two statements, a client that lost the connection
+     * between them would leave the office holding exactly that - a bound phone and live single-factor
+     * logins - and the revocation would never be retried, because the second call is refused as
+     * already-bound.
+     *
+     * The order is the one `clearAdministratorTotp` uses: `users` first, then `refresh_tokens`. Anything
+     * that takes both reaches them in that sequence, so two administrators on one account cannot deadlock
+     * against each other, and against the CLI that clears a lost device.
+     *
+     * `createUsersRepository(trx)` rather than raw SQL on the table, because the guard that makes this
+     * race-safe is a property of the users row and belongs to the module that owns it.
+     */
+    async bindTotpAndRevokeSessions(userId, secret) {
+      return db.transaction(async (trx) => {
+        const bound = await createUsersRepository(trx).bindTotpIfUnbound(userId, secret);
+        if (!bound) {
+          // Nothing was written, and the transaction is about to commit an empty change. Read the row the
+          // way the rest of this module reads it - soft-deleted logins hidden - so the reason the guard
+          // refused is reported as the schema would enforce it.
+          const row = await createUsersRepository(trx).findById(userId);
+          if (!row || row.role !== 'admin') return { kind: 'not_an_administrator' as const };
+          return { kind: 'already_bound' as const };
+        }
+
+        const revokedSessions = await trx('refresh_tokens')
+          .where({ user_id: userId })
+          .whereNull('revoked_at')
+          .update({ revoked_at: trx.fn.now() });
+
+        return { kind: 'bound', revokedSessions: Number(revokedSessions) };
+      });
+    },
   };
 }
 

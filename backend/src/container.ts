@@ -2,6 +2,7 @@ import type { ApiDependencies } from './api/router.js';
 import { getKnex, isDatabaseConfigured } from './db/connection.js';
 import { createApplicationsRepository } from './modules/applications/repository.js';
 import { createApplicationsService } from './modules/applications/service.js';
+import { createAdminAccountsService } from './modules/admins/service.js';
 import { createAuthRepository } from './modules/auth/repository.js';
 import { createAuthService } from './modules/auth/service.js';
 import { createCampusRepository } from './modules/campus/repository.js';
@@ -21,6 +22,7 @@ import { createReviewRepository } from './modules/review/repository.js';
 import { createReviewService } from './modules/review/service.js';
 import { createStudentsRepository } from './modules/students/repository.js';
 import { createStudentsService } from './modules/students/service.js';
+import { createAdministratorAccountStore } from './modules/users/admin-accounts.js';
 import { createVisitorsRepository } from './modules/visitors/repository.js';
 import { createVisitorsService } from './modules/visitors/service.js';
 import { createStorageProvider } from './services/storage/index.js';
@@ -126,5 +128,12 @@ export function createDependencies(): ApiDependencies | null {
     rfid,
     campus,
     visitors,
+    // The office's own accounts are written through the same module the provisioning commands use, so
+    // the guards - not the caller - decide what an administrator is. Built here even for a deployment
+    // that leaves `ADMIN_MANAGEMENT_ENABLED` off, because it is the router that declines to mount it,
+    // and a service nobody can reach costs nothing.
+    adminAccounts: createAdminAccountsService({
+      store: createAdministratorAccountStore(db),
+    }),
   };
 }

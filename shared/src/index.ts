@@ -13,3 +13,4 @@ export * from './emergency-contact.js';
 export * from './application-readiness.js';
 export * from './uploads.js';
 export * from './campus.js';
+export * from './admins.js';

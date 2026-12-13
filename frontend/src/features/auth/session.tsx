@@ -63,6 +63,13 @@ type LoginResponse = AuthSessionResponse | MfaChallengeResponse;
 type CurrentUserResponse = {
   readonly user: PublicUser;
   readonly student: PublicStudent | null;
+  /**
+   * Whether *this deployment* requires an administrator to have an authenticator bound before it will honour
+   * an administrator request. Read from the server rather than a build flag so the screen and the API cannot
+   * disagree about whether a given account is blocked - and so an administrator on a portal that enforces it
+   * is never handed a sign-in that works, a menu of refusals and no explanation.
+   */
+  readonly adminTotpRequired: boolean;
 };
 
 export type SessionStatus = 'bootstrapping' | 'signedOut' | 'signedIn';
@@ -87,6 +94,8 @@ type SessionCore = {
   readonly status: SessionStatus;
   readonly user: PublicUser | null;
   readonly student: PublicStudent | null;
+  /** The deployment's rule, carried with the session that read it, and false until a server says otherwise. */
+  readonly adminTotpRequired: boolean;
 };
 
 export type Session = SessionCore & {
@@ -97,7 +106,12 @@ export type Session = SessionCore & {
   readonly refresh: () => Promise<void>;
 };
 
-const SIGNED_OUT: SessionCore = { status: 'signedOut', user: null, student: null };
+const SIGNED_OUT: SessionCore = {
+  status: 'signedOut',
+  user: null,
+  student: null,
+  adminTotpRequired: false,
+};
 
 export function homePathFor(role: UserRole | undefined): string {
   return role === 'admin' ? '/admin' : '/id-application';
@@ -124,7 +138,12 @@ async function silentSignIn(): Promise<SessionCore> {
 
     setAccessToken(session.accessToken);
     const me = await apiGet<CurrentUserResponse>('/api/v1/auth/me');
-    return { status: 'signedIn', user: me.user, student: me.student };
+    return {
+      status: 'signedIn',
+      user: me.user,
+      student: me.student,
+      adminTotpRequired: me.adminTotpRequired,
+    };
   } catch {
     // A refused or unreachable refresh is simply "not signed in yet": the cookie is untouched,
     // so signing in properly, or reloading, can still succeed.
@@ -142,11 +161,7 @@ const SessionContext = createContext<Session | null>(null);
 
 export function SessionProvider({ children }: { children: ReactNode }): ReactNode {
   const queryClient = useQueryClient();
-  const [core, setCore] = useState<SessionCore>({
-    status: 'bootstrapping',
-    user: null,
-    student: null,
-  });
+  const [core, setCore] = useState<SessionCore>({ ...SIGNED_OUT, status: 'bootstrapping' });
 
   useEffect(() => {
     // The client module asks this when a request is refused for a dead token. True only when
@@ -188,7 +203,12 @@ export function SessionProvider({ children }: { children: ReactNode }): ReactNod
       setAccessToken(accessToken);
       const me = await apiGet<CurrentUserResponse>('/api/v1/auth/me');
       queryClient.clear();
-      setCore({ status: 'signedIn', user: me.user, student: me.student });
+      setCore({
+        status: 'signedIn',
+        user: me.user,
+        student: me.student,
+        adminTotpRequired: me.adminTotpRequired,
+      });
       return me.user;
     },
     [queryClient],
@@ -279,7 +299,12 @@ export function SessionProvider({ children }: { children: ReactNode }): ReactNod
   const refresh = useCallback(async (): Promise<void> => {
     try {
       const me = await apiGet<CurrentUserResponse>('/api/v1/auth/me');
-      setCore({ status: 'signedIn', user: me.user, student: me.student });
+      setCore({
+        status: 'signedIn',
+        user: me.user,
+        student: me.student,
+        adminTotpRequired: me.adminTotpRequired,
+      });
     } catch {
       // Deliberately silent, for the reason above.
     }

@@ -245,6 +245,51 @@ const EnvSchema = z.object({
    * refused at boot; see `config/trust-proxy.ts`.
    */
   TRUST_PROXY: z.string().trim().default('loopback'),
+
+  /**
+   * Whether this process serves the administrator-accounts surface (`/api/v1/admins`).
+   *
+   * The student portal and the office's admin app are the same backend image, so every route the code
+   * mounts exists on both unless something says otherwise. This is the thing that says otherwise for the
+   * one group of routes that manages the office's own logins: an endpoint that adds an administrator is
+   * worth attacking even when nobody has a token yet, and the public portal has no business answering it.
+   *
+   * Off by default, and the public service never sets it - so a request to `/admins` there is an ordinary
+   * 404, the same answer as for a path that was never written. The hosted admin service turns it on, and
+   * only there.
+   */
+  ADMIN_MANAGEMENT_ENABLED: z
+    .string()
+    .trim()
+    .transform((value) => value.toLowerCase())
+    .pipe(z.union([z.literal('true'), z.literal('false')]))
+    .optional(),
+
+  /**
+   * Whether an administrator must bind an authenticator before this service lets them work.
+   *
+   * The third knob on the same two-service decision as `ADMIN_MANAGEMENT_ENABLED`, and for the same reason:
+   * the office's app and the student portal are one image, so a rule about the office has to be a setting
+   * rather than a route table. What it changes is not whether a code is asked for at sign-in - that is
+   * already the account's own `totp_enabled_at` - but whether *not having a device at all* is a state this
+   * deployment tolerates. On the hosted portal, a password alone is a single factor standing between the
+   * internet and the review queue, so the service refuses every administrative operation until a key has
+   * been proven against a live code.
+   *
+   * Off by default. The laptop's development pair and the public student portal change nothing: an
+   * administrator who has not enrolled is an ordinary account with an optional extra, which is the ruling
+   * those deployments already run under. Turning it on is not a lock-out, and that is deliberate: an account
+   * with no device still signs in with its password - `login` only demands a code once one is bound - and
+   * reaches the enrollment endpoints, which this gate exempts. What the switch stops is the work, not the way
+   * in, so an office that turns it on mid-morning binds its device and carries on rather than telephoning
+   * somebody with server access.
+   */
+  ADMIN_TOTP_REQUIRED: z
+    .string()
+    .trim()
+    .transform((value) => value.toLowerCase())
+    .pipe(z.union([z.literal('true'), z.literal('false')]))
+    .optional(),
 });
 
 export type Env = z.infer<typeof EnvSchema>;
@@ -285,6 +330,25 @@ export const accessTokenSecret: string = env.JWT_SECRET ?? randomBytes(32).toStr
 
 export const cookieIsSecure: boolean =
   env.COOKIE_SECURE === undefined ? isProduction : env.COOKIE_SECURE === 'true';
+
+/**
+ * Whether the administrator-accounts routes are mounted at all.
+ *
+ * Read once, like every other setting here, because a route table that could change between requests is a
+ * route table nobody can reason about. Unset means off, and off means the paths are not mounted rather
+ * than mounted and refusing: the public portal's 404 for `/admins` is the same 404 it gives for a path
+ * that does not exist, which is the correct amount to tell the internet.
+ */
+export const adminManagementEnabled: boolean = env.ADMIN_MANAGEMENT_ENABLED === 'true';
+
+/**
+ * Whether this service requires its administrators to hold a bound authenticator.
+ *
+ * Read once, for the reason above: a rule that could change between two requests is a rule nobody can audit.
+ * Unset means off, and off means the gate is not installed at all rather than installed and agreeing - no
+ * bearer token is decoded, no account is read, so a deployment that leaves this alone pays nothing for it.
+ */
+export const adminTotpRequired: boolean = env.ADMIN_TOTP_REQUIRED === 'true';
 
 export const accessTokenTtlSeconds: number = env.ACCESS_TOKEN_TTL_SECONDS;
 export const refreshTokenTtlMs: number = env.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000;

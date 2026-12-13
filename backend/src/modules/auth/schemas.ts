@@ -220,13 +220,36 @@ export const totpVerifySchema = z.object({
 export type TotpVerifyForm = z.infer<typeof totpVerifySchema>;
 
 /**
- * The key and the code, together.
+ * The sentence a caller needs when the field is absent, too short, or not a string at all.
  *
- * Both are required because there is no pending state to store: `users_totp_binding_coherent` refuses a
- * secret with no confirmation timestamp, so the write that binds the device is the same write that proves
- * the device works. A caller cannot bind a key it has not demonstrated.
+ * Stated once and reused for every refusal of the field's *presence*, because the operator's next action is
+ * identical in all three shapes: go to the server and get a grant.
  */
-export const totpEnableSchema = z.object({ secret: totpSecretField, code: totpCodeField });
+const ENROLLMENT_GRANT_REQUIRED_MESSAGE =
+  'Run npm run db:grant-totp on the server and paste the enrollment grant.';
+
+/**
+ * The key, the code, and the grant that authorises the binding.
+ *
+ * All three are required because there is no pending state to store: `users_totp_binding_coherent` refuses a
+ * secret with no confirmation timestamp, so the write that binds the device is the same write that proves the
+ * device works, and a caller cannot bind a key it has not demonstrated. The grant is the third leg, minted by
+ * `npm run db:grant-totp` on the server - see `modules/auth/enrollment-grant.ts` for why the session alone is
+ * not enough to create a second factor.
+ *
+ * Its shape is checked here and its meaning nowhere else in this file: a JWT is three base64url segments, so
+ * the frame is generous around what this API signs, and an oversized body is refused before the verifier is
+ * asked to look at it. The messages are fixed sentences that name the command, never the value, so a 422's
+ * `details` cannot echo a live grant back to the caller - or into whatever log the request body reaches.
+ */
+export const totpEnableSchema = z.object({
+  secret: totpSecretField,
+  code: totpCodeField,
+  grant: z
+    .string({ error: ENROLLMENT_GRANT_REQUIRED_MESSAGE })
+    .min(20, ENROLLMENT_GRANT_REQUIRED_MESSAGE)
+    .max(2048, 'That enrollment grant is not one this system minted.'),
+});
 
 export type TotpEnableForm = z.infer<typeof totpEnableSchema>;
 

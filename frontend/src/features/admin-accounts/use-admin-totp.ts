@@ -12,7 +12,8 @@ import { apiPost } from '../../lib/api';
  *
  * All three answer 401/403/409 through the normal typed error, so the panels read failures the way the
  * password reset does; nothing is cached or invalidated here because the only list these calls change is
- * the caller's own account, and the session layer re-reads that on request.
+ * the caller's own account - and after a binding or a removal that account has no session left to carry
+ * the refreshed row, so both panels sign out instead of re-reading.
  */
 
 export type TotpSetup = {
@@ -30,11 +31,27 @@ export function useTotpSetup() {
   });
 }
 
-/** Persists the key, but only after the server has seen a code that this key produces right now. */
+/**
+ * Persists the key, but only after the server has seen a code that this key produces right now *and* an
+ * enrollment grant that a terminal on the server minted for this account.
+ *
+ * The grant is why a stolen password is not enough: `/auth/totp/setup` and `/auth/totp/enable` are both
+ * behind the administrator's own session, so on its own the pair lets anybody who knows the password bind
+ * their own phone and then sign in with the two factors they just enrolled. The command
+ * `npm run db:grant-totp` runs where the attacker cannot reach, and the write refuses to happen without it.
+ *
+ * The answer is not `{ totpEnabled: true }` alone. A binding is written in the same transaction that
+ * closes every session this account holds, so the response also says how many logins the password
+ * alone had open (`revokedSessions`) and that this browser is one of them (`reauthRequired`): the
+ * caller's job afterwards is the sign-in form, where the new device is what gets the session back.
+ */
 export function useTotpEnable() {
   return useMutation({
-    mutationFn: (input: { secret: string; code: string }) =>
-      apiPost<{ totpEnabled: boolean }>('/api/v1/auth/totp/enable', input),
+    mutationFn: (input: { secret: string; code: string; grant: string }) =>
+      apiPost<{ totpEnabled: true; revokedSessions: number; reauthRequired: true }>(
+        '/api/v1/auth/totp/enable',
+        input,
+      ),
   });
 }
 

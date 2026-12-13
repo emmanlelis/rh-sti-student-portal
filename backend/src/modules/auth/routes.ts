@@ -63,10 +63,19 @@ export type AuthRouterOptions = {
   readonly loginAttemptsPerWindow?: number;
   /** Set high in tests; the default throttles code guessing per client address, on its own budget. */
   readonly totpVerifyAttemptsPerWindow?: number;
+  /**
+   * Whether this deployment refuses an administrator until a device is bound.
+   *
+   * Named here and not read from the environment inside the router, because the same value has to be the one
+   * the gate in `router.ts` enforces: a screen that offers an enrollment the API does not require, or one that
+   * hides it while every operation is refused, is the same misconfiguration wearing two faces. The router is
+   * handed the decision and cannot disagree with it.
+   */
+  readonly adminTotpRequired: boolean;
 };
 
 export function createAuthRouter(options: AuthRouterOptions): Router {
-  const { service } = options;
+  const { service, adminTotpRequired } = options;
   const router = Router();
 
   // Only credential endpoints are throttled. Applying this to /refresh too would lock
@@ -151,10 +160,10 @@ export function createAuthRouter(options: AuthRouterOptions): Router {
    * Enrollment, in three calls the office makes in order.
    *
    * `/setup` answers with a key and an `otpauth://` URI and writes nothing, so closing the tab costs the
-   * enrollment and not the account's protection; `/enable` binds the key after a code has matched it; and
-   * `/disable` takes it back, signed by a live code, and ends every session the account has. All three sit
-   * behind the administrator's own token and can only ever name their caller - the subject of the verified
-   * token, never an id from the body - for the same reason `/admin/reset-password` does.
+   * enrollment and not the account's protection; `/enable` binds the key after a code has matched it and ends
+   * every session the account had, exactly as `/disable` does when it takes the key back. All three sit behind
+   * the administrator's own token and can only ever name their caller - the subject of the verified token,
+   * never an id from the body - for the same reason `/admin/reset-password` does.
    *
    * No student can hold a binding, and the service refuses one before the database gets the chance to.
    */
@@ -164,7 +173,17 @@ export function createAuthRouter(options: AuthRouterOptions): Router {
 
   router.post('/totp/enable', authenticate, requireRole('admin'), async (request, response) => {
     const form = parseBody(request, totpEnableSchema);
-    response.json(await service.confirmTotpSetup(requirePrincipal(request).subject, form));
+    const result = await service.confirmTotpSetup(requirePrincipal(request).subject, form);
+
+    // The account is now one that signs in with two factors, so no session opened under one is left standing -
+    // including this browser's, which is why its cookie is cleared on the way out. The bearer token in the
+    // header is a separate matter, and stays good until it expires, for as long as any access token does.
+    writeRefreshCookie(response, null, null);
+    response.json({
+      totpEnabled: true,
+      revokedSessions: result.revokedSessions,
+      reauthRequired: true,
+    });
   });
 
   router.post('/totp/disable', authenticate, requireRole('admin'), async (request, response) => {
@@ -198,8 +217,19 @@ export function createAuthRouter(options: AuthRouterOptions): Router {
     response.status(204).end();
   });
 
+  /**
+   * Who the token belongs to, and the rule this deployment applies to that account.
+   *
+   * The third field is the only place the interface learns whether an administrator has to bind a device here
+   * as opposed to at the desk, and it is a deployment fact rather than an account one: the same code answers
+   * `false` on the student portal and on the laptop whatever the caller's role, so those deployments cannot
+   * acquire an enrollment prompt by accident. It travels on this response and not on a config endpoint because
+   * `/auth/me` is read by every sign-in and every reload, and because the gate that refuses an unbound
+   * administrator exempts this path - so the answer arrives even when nothing else does.
+   */
   router.get('/me', authenticate, async (request, response) => {
-    response.json(await service.currentUser(requirePrincipal(request).subject));
+    const { user, student } = await service.currentUser(requirePrincipal(request).subject);
+    response.json({ user, student, adminTotpRequired });
   });
 
   router.post('/change-password', authenticate, async (request, response) => {

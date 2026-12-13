@@ -54,6 +54,52 @@ export const ERROR_CODES = {
   totpAlreadyBound: 'TOTP_ALREADY_BOUND',
   /** Enrolment: no device is bound, so there is nothing to confirm a code against or remove. */
   totpNotBound: 'TOTP_NOT_BOUND',
+  /**
+   * Enrolment: the CLI-minted authorization that first binding a device now needs is absent, spent,
+   * expired, or signed for somebody else's account.
+   *
+   * Its own code rather than {@link unauthorized} because the caller's session is not the problem - an
+   * administrator signed in with a good password and a good token meets this refusal too - and the
+   * interface has to be able to say "go to the server and run `npm run db:grant-totp`", which is a
+   * different instruction from signing in again. It never distinguishes a grant that was altered from one
+   * that ran out for a caller who is not the holder of that grant's string: both answers come from the
+   * signature and the clock, and nothing about the account was read to produce them.
+   */
+  enrollmentGrantInvalid: 'ENROLLMENT_GRANT_INVALID',
+  /**
+   * Deployment rule: this service admits an administrator only after a device is bound.
+   *
+   * 403 rather than 401 because the credential is good - the password was proven, the token is signed, the
+   * account is live - and what is missing is a second factor the deployment requires. The distinction is what
+   * lets the office's screen do the right thing: {@link accountDisabled} and {@link unauthorized} both end the
+   * session and send the caller back to the sign-in form, which is exactly wrong here, since signing in again
+   * returns an account still missing its device. The enrollment endpoints answer to this token, so the
+   * refusal is a door to one room rather than a lock-out.
+   */
+  totpEnrollmentRequired: 'TOTP_ENROLLMENT_REQUIRED',
+  /**
+   * Admin accounts: the office asked to shut off the account it is signed in as.
+   *
+   * The one refusal on this surface that is about the caller rather than the target, and its own code
+   * because the screen's answer is not "you cannot do that here" but "you have just closed the door you
+   * are standing in" - which the interface says on the account row itself.
+   */
+  administratorSelfAction: 'ADMINISTRATOR_SELF_ACTION',
+  /**
+   * Admin accounts: this is the only account left that can sign in, so shutting it off would end the
+   * office's access to the system rather than one person's.
+   *
+   * Not {@link conflict} alone because the operator's next move is to add or restore a colleague first,
+   * and the screen can only offer that if it can tell a last administrator apart from any other.
+   */
+  administratorLastActive: 'ADMINISTRATOR_LAST_ACTIVE',
+  /**
+   * Admin accounts: the request would create a colleague in a deployment that has no administrator yet.
+   *
+   * Unreachable through the API - there would be no token to ask with - and answered here because the
+   * same mechanism runs from `db:add-admin`, where it is the ordinary mistake of a fresh database.
+   */
+  administratorNotProvisioned: 'ADMINISTRATOR_NOT_PROVISIONED',
   tooManyRequests: 'TOO_MANY_REQUESTS',
   serviceUnavailable: 'SERVICE_UNAVAILABLE',
   payloadTooLarge: 'PAYLOAD_TOO_LARGE',
@@ -307,8 +353,18 @@ export function badRequest(message: string, details?: readonly FieldIssue[]): Ap
   return new AppError({ status: 400, code: ERROR_CODES.validationFailed, message, details });
 }
 
-export function forbidden(message = 'You are not allowed to perform this action.'): AppError {
-  return new AppError({ status: 403, code: ERROR_CODES.forbidden, message });
+/**
+ * A refusal about what the caller may do, with the reason it may not.
+ *
+ * The code is a parameter for the one case where `FORBIDDEN` alone would send the client to the wrong move:
+ * a session that is valid but does not yet satisfy a deployment rule has to be able to say which rule, or the
+ * interface can only offer "you are not allowed here" instead of the screen that fixes it.
+ */
+export function forbidden(
+  message = 'You are not allowed to perform this action.',
+  code: ErrorCode = ERROR_CODES.forbidden,
+): AppError {
+  return new AppError({ status: 403, code, message });
 }
 
 export function unauthorized(
